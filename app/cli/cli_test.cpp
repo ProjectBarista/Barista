@@ -42,7 +42,7 @@ class MockService : public QObject, protected QDBusContext
 public:
     QString owner, interface, mode, country, code;
     bool running = false, failStatus = false, denyStart = false, wrongOwner = false;
-    bool periodicKeyframes = false;
+    bool periodicKeyframes = false, pairingRequired = false;
     int starts = 0, stops = 0, polls = 0, prepares = 0;
 public slots:
     QVariantList SavedGamePads()
@@ -52,6 +52,14 @@ public slots:
     QVariantMap GetStatus()
     {
         ++polls;
+        if (pairingRequired)
+        {
+            running = false;
+            owner.clear();
+            return {{"phase", "idle"}, {"running", false}, {"busy", false},
+                {"interface", interface}, {"mode", mode}, {"errorCode", "PAIRING_REQUIRED"},
+                {"error", "No saved pairing for this adapter."}, {"errorAction", "Open GamePads."}};
+        }
         return {{"phase", failStatus ? "failed" : running ? code.isEmpty() ? "runtime" : "pairing" : "idle"},
             {"running", running}, {"busy", false}, {"connected", running && code.isEmpty()},
             {"interface", interface}, {"mode", mode}, {"ownedByCaller", owner == message().service()},
@@ -212,6 +220,18 @@ int main(int argc, char** argv)
         Check(run(cli, {"--start", "--interface", "mock0"}, 1).contains("Mock engine failure"), "engine failure surfaced");
         Check(service.stops == 5 && !service.running, "cleanup after engine failure");
         service.failStatus = false;
+
+        service.pairingRequired = true;
+        const auto pollsBefore = service.polls;
+        const auto startsBefore = service.starts;
+        const auto prompt = run(cli, {"--start", "--interface", "mock0", "--mode", "controller"}, 1);
+        Check(prompt.contains("No saved pairing for this adapter.") &&
+            prompt.count("barista --pair --interface mock0 --mode controller") == 1,
+            "missing pairing prompts for the same adapter and mode");
+        Check(service.polls == pollsBefore + 1 && service.starts == startsBefore + 1 &&
+            service.stops == 5 && !service.wrongOwner, "missing pairing ends without retrying or stopping again");
+        service.pairingRequired = false;
+
         service.denyStart = true;
         Check(run(cli, {"--start", "--interface", "mock0"}, 1).contains("Mock authorization denied"), "authorization failure surfaced");
         Check(service.stops == 5, "rejected start does not stop a session");

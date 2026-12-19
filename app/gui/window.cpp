@@ -149,6 +149,11 @@ private:
 
 enum class Tone { Neutral, Good, Warning, Bad };
 
+bool MissingPairing(const barista::api::SessionStatus& status)
+{
+    return status.error && status.error->diagnosticCode == "PAIRING_REQUIRED";
+}
+
 bool ValidAdapterId(const QString& name)
 {
 #ifdef Q_OS_WIN
@@ -886,9 +891,9 @@ Window::Window(bool smokeTest)
     InitializePairingPattern();
     m_pairContent->addWidget(m_pairSymbols);
     pairingLayout->addWidget(m_pairContent);
-    auto* pairingHint = FormHint("Already paired? Connect from Home instead.",m_pairPanel);
-    pairingHint->setObjectName("pairingHint");
-    pairingLayout->addWidget(pairingHint);
+    m_pairHint = FormHint("Already paired? Connect from Home instead.",m_pairPanel);
+    m_pairHint->setObjectName("pairingHint");
+    pairingLayout->addWidget(m_pairHint);
     auto* pairButtons = new QHBoxLayout;
     pairButtons->setSpacing(8);
     m_pair = new QPushButton("Pair",m_pairPanel);
@@ -1635,9 +1640,7 @@ Window::Window(bool smokeTest)
     connect(m_start,&QPushButton::clicked,this,[this,sessionRequest] {
         CheckInstalledVersion();
         if (m_restartRequired) return;
-#ifdef Q_OS_WIN
-        if (NeedsInitialPairing()) { OpenPairing(); return; }
-#endif
+        if (ShouldOfferPairing()) { OpenPairing(); return; }
         ShowWindow();
         const QString interface = InterfaceName(m_interface);
         if (!ConfirmWifi(false,interface)) return;
@@ -1657,16 +1660,18 @@ Window::Window(bool smokeTest)
         if (m_restartRequired) return;
         const QString interface = InterfaceName(m_interface);
         if (!ConfirmWifi(true,interface)) return;
-        QSettings settings;
-        settings.setValue("interface",interface);
-        settings.setValue("pairInterface",interface);
         const QString country = m_country->text().trimmed().toUpper();
-        settings.setValue("regulatoryCountry",country);
         HideMessage();
         const auto code = barista::api::ParsePairCode(m_code->text().toStdString());
         if (!code) return;
         m_pairingRequested = true;
-        m_client.Pair({sessionRequest(interface,country), *code});
+        if (!m_smokeTest) {
+            QSettings settings;
+            settings.setValue("interface",interface);
+            settings.setValue("pairInterface",interface);
+            settings.setValue("regulatoryCountry",country);
+            m_client.Pair({sessionRequest(interface,country), *code});
+        }
         ApplyStatus(m_lastStatus);
     });
     auto copyPrefix = [this] {
@@ -2012,14 +2017,19 @@ void Window::RefreshSavedGamePads()
     ApplyStatus(m_lastStatus);
     if (!m_smokeTest) m_client.RefreshGamePads();
 }
-#ifdef Q_OS_WIN
-bool Window::NeedsInitialPairing() const
+bool Window::ShouldOfferPairing() const
 {
+    // A cached GamePad name doesn't guarantee usable credentials for this adapter.
+    if (MissingPairing(m_lastStatus))
+        return m_lastStatus.interfaceName.empty() || m_lastStatus.interfaceName == InterfaceName(m_interface).toStdString();
+#ifdef Q_OS_WIN
     return m_confirmedEmptyPads && m_lastStatus.needsPairing && m_lastStatus.available &&
         !m_lastStatus.running && !m_lastStatus.busy && !m_pending &&
         m_lastStatus.phase == barista::api::SessionPhase::Idle;
-}
+#else
+    return false;
 #endif
+}
 void Window::RefreshDiagnostics()
 {
     if (!m_smokeTest) m_client.RefreshDiagnostics();
@@ -2155,6 +2165,7 @@ void Window::UpdateHomeDevice()
     m_deviceTitle->setText(count == 1 ? m_savedGamePads->item(0)->data(Qt::UserRole + 1).toString() : "Wii U GamePad");
     m_homeDeviceDetail->setText(m_lastStatus.gamePadConnected ? "Connected" :
         m_lastStatus.running ? "Turn on your paired GamePad and keep it nearby." :
+        ShouldOfferPairing() ? "Pairing required" :
         count == 0 ? "No saved GamePads yet. Pair one under GamePads." :
         count == 1 ? QString("Saved · ready to reconnect") :
         QString("%1 saved GamePads · ready to reconnect").arg(count));
@@ -2282,10 +2293,13 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     const bool owned = status.ownedByCaller;
     const bool connected = status.gamePadConnected;
     const auto phase = status.phase;
-    if (running || connected || status.error || (!available && !status.activating) ||
+    const bool pairFirst = ShouldOfferPairing();
+    const bool missingPairing = MissingPairing(status);
+    const bool relevantError = status.error && (!missingPairing || pairFirst);
+    if (running || connected || relevantError || (!available && !status.activating) ||
         phase == barista::api::SessionPhase::Failed || phase == barista::api::SessionPhase::Stopping)
         m_connectionRequested = false;
-    if (!busy && (!available || status.error || phase == barista::api::SessionPhase::Failed ||
+    if (!busy && (!available || (status.error && !missingPairing) || phase == barista::api::SessionPhase::Failed ||
         phase == barista::api::SessionPhase::Stopping ||
         (phase == barista::api::SessionPhase::Idle && previousPhase != barista::api::SessionPhase::Idle)))
         m_pairingRequested = false;
@@ -2296,8 +2310,9 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     const QString phaseText = QString::fromLatin1(barista::api::SessionPhaseName(phase));
     if (previousRunning && !running) RefreshDiagnostics();
     if (m_pairingRequested && phase == barista::api::SessionPhase::Runtime && connected) {
-        RefreshSavedGamePads();
+        // RefreshSavedGamePads re-enters ApplyStatus with the same connection.
         m_pairingRequested = false;
+        RefreshSavedGamePads();
         m_tabs->setCurrentIndex(0);
         const QString paired = "GamePad paired. A session is now running.";
         ShowMessage(paired);
@@ -2312,7 +2327,7 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     const QString setupStage = QStringLiteral("Waiting for permission…");
 #endif
     const auto error = m_operationError.isEmpty()
-        ? status.error ? QString::fromStdString(status.error->message) : QString()
+        ? relevantError ? QString::fromStdString(status.error->message) : QString()
         : m_operationError;
     const bool hasError = !error.isEmpty() && !activating;
 
@@ -2603,11 +2618,8 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
 
     // ---- Actions ----
     m_start->setVisible(!running);
-#ifdef Q_OS_WIN
-    const bool pairFirst = NeedsInitialPairing();
     m_start->setText(pairFirst ? "Pair a GamePad" : "Connect GamePad");
     m_trayStart->setText(pairFirst ? "Pair a GamePad" : "Connect GamePad");
-#endif
     m_stop->setVisible(running);
     m_start->setEnabled(!m_restartRequired && available && !running && !busy && supported && validCountry && validAdapter);
     m_pair->setEnabled(!m_restartRequired && available && !running && !busy && supported &&
@@ -2685,8 +2697,9 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     m_country->setEnabled(!running && !busy);
 
     // ---- Pairing ----
-    const bool pairingError = status.error.has_value() || !m_operationError.isEmpty() ||
-        phase == barista::api::SessionPhase::Failed;
+    m_pairHint->setVisible(!pairFirst);
+    const bool pairingError = !m_operationError.isEmpty() || (!missingPairing &&
+        (status.error || phase == barista::api::SessionPhase::Failed));
     const bool preparing = available && (busy || (!pairingError &&
         (phase == barista::api::SessionPhase::Starting || phase == barista::api::SessionPhase::Preparing ||
         (m_pairingRequested && phase == barista::api::SessionPhase::Idle))));
@@ -2761,8 +2774,8 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         status.error->code != barista::api::ErrorCode::Unsupported &&
         status.error->code != barista::api::ErrorCode::InvalidArgument);
     m_errorDetails->setVisible(hasError);
-    m_errorRetry->setVisible(hasError);
-    m_errorRetry->setEnabled(hasError && retryable && !running && !busy &&
+    m_errorRetry->setVisible(hasError && !pairFirst);
+    m_errorRetry->setEnabled(hasError && !pairFirst && retryable && !running && !busy &&
         (!available || m_start->isEnabled()));
     m_refreshAdapters->setEnabled(!running && !busy);
 }

@@ -531,10 +531,17 @@ void ServerCore::start_check_cycle()
 				m_pairing_suppressed_until);
 			return;
 		}
-		// A first-time automatic discovery check normally has no saved
-		// credentials yet; it should fall through to pairing without an error.
-		if (!m_automatic->pairing_enabled || result.message.rfind("no saved credentials for AP ", 0) != 0)
-			EmitBackendFailure(result.message);
+		const auto code = barista::api::ClassifyDiagnosticMessage(result.message);
+		if (code != "PAIRING_REQUIRED")
+			EmitDiagnostic(code, "wifi");
+		else if (!m_automatic->pairing_enabled)
+		{
+			// Only an explicit pairing request can recover a reconnect without credentials.
+			m_state_machine.reset();
+			m_automatic.reset();
+			EmitDiagnostic(code, "pairing");
+			return;
+		}
 	}
 	m_state_machine.reset();
 	if (!m_automatic->pairing_enabled)

@@ -22,7 +22,7 @@ inline constexpr bool IsKnownDiagnosticCode(std::string_view code)
         "ADAPTER_UNSUPPORTED", "ADAPTER_INSPECTION_FAILED", "ADAPTER_READY", "NETWORK_SUBNET_CONFLICT",
         "IWD_HANDOFF_FAILED", "IWD_RESTORE_FAILED", "AP_START_FAILED", "AP_STOPPED_EXTERNALLY",
         "AP_REGULATORY_BLOCKED", "PAIRING_CYCLE_STARTED", "PAIRING_READY",
-        "PAIRING_RADIO_READY", "PAIRING_TIMEOUT", "PAIRING_SUCCEEDED",
+        "PAIRING_REQUIRED", "PAIRING_RADIO_READY", "PAIRING_TIMEOUT", "PAIRING_SUCCEEDED",
         "GAMEPAD_SEARCH_STARTED", "GAMEPAD_ASSOCIATED", "GAMEPAD_CONNECTED",
         "GAMEPAD_DISCONNECTED", "RUNTIME_READY", "PROTOCOL_START_FAILED",
         "MEDIA_CLIENT_CONNECTED", "MEDIA_CLIENT_DISCONNECTED", "MEDIA_BACKPRESSURE",
@@ -75,6 +75,9 @@ inline constexpr DiagnosticAdvice AdviceForDiagnostic(std::string_view code)
             "Keep Wi-Fi enabled. Check whether iwd or another Wi-Fi service took control of this adapter, or select a different adapter."};
     if (code == "AP_REGULATORY_BLOCKED")
         return {"The system's wireless regulatory settings block every supported 5 GHz pairing channel.", "Configure the Wi-Fi regulatory domain for your actual two-letter country code, reconnect the adapter, and try again."};
+    if (code == "PAIRING_REQUIRED")
+        return {"Barista couldn't load a saved pairing for this Wi-Fi adapter.",
+            "Choose Pair a GamePad on Home, then select Pair."};
     if (code == "PAIRING_CYCLE_STARTED")
         return {"A GamePad pairing cycle started.", "Wait for Pair now, then press SYNC on the GamePad."};
     if (code == "PAIRING_READY")
@@ -127,7 +130,7 @@ inline constexpr std::string_view DiagnosticSeverity(std::string_view code)
         code == "ADAPTER_UNSUPPORTED" || code == "ADAPTER_INSPECTION_FAILED" ||
         code == "IWD_HANDOFF_FAILED" || code == "IWD_RESTORE_FAILED" ||
         code == "AP_START_FAILED" || code == "AP_STOPPED_EXTERNALLY" || code == "AP_REGULATORY_BLOCKED" ||
-        code == "PROTOCOL_START_FAILED" ||
+        code == "PAIRING_REQUIRED" || code == "PROTOCOL_START_FAILED" ||
         code == "MEDIA_SEND_FAILED" || code == "CONTROLLER_UNAVAILABLE" ||
         code == "CONTROLLER_WRITE_FAILED" || code == "SYSTEM_PREPARATION_FAILED")
         return "error";
@@ -142,6 +145,8 @@ inline std::string_view ClassifyDiagnosticMessage(std::string_view message)
 {
     if (message == AdviceForDiagnostic("IWD_HANDOFF_FAILED").summary) return "IWD_HANDOFF_FAILED";
     if (message == AdviceForDiagnostic("IWD_RESTORE_FAILED").summary) return "IWD_RESTORE_FAILED";
+    if (message.starts_with("no saved credentials for AP "))
+        return "PAIRING_REQUIRED";
     if (message.find("regulatory domain") != std::string_view::npos &&
         message.find("no-IR") != std::string_view::npos)
         return "AP_REGULATORY_BLOCKED";

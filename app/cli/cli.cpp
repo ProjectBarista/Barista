@@ -139,8 +139,23 @@ void PrintStatus(const QVariantMap& status, QTextStream& out)
     if (status.value("appConnected").toBool())
         out << "Application: " << status.value("appName").toString() << '\n';
     if (!status.value("error").toString().isEmpty())
-        out << "Error: " << status.value("error").toString() << '\n'
-            << status.value("errorAction").toString() << '\n';
+    {
+        out << "Error: " << status.value("error").toString() << '\n';
+        if (status.value("errorCode").toString() == "PAIRING_REQUIRED")
+        {
+            out << "To pair your GamePad, run barista --pair";
+            const auto adapter = status.value("interface").toString();
+#ifdef Q_OS_WIN
+            const QUuid id(adapter);
+            if (!id.isNull()) out << " --interface " << id.toString(QUuid::WithoutBraces);
+#else
+            if (api::ValidInterfaceName(adapter.toStdString())) out << " --interface " << adapter;
+            if (status.value("mode").toString() == "controller") out << " --mode controller";
+#endif
+            out << '\n';
+        }
+        else out << status.value("errorAction").toString() << '\n';
+    }
     out.flush();
 }
 
@@ -515,10 +530,12 @@ int Run(int argc, char** argv)
     const QString amiiboPath = parser.value("amiibo");
     enum class AmiiboScan { Off, Waiting, Requested, Done } amiibo = amiiboPath.isEmpty() ? AmiiboScan::Off : AmiiboScan::Waiting;
     uint amiiboGeneration = 0;
+    bool pairingRequired = false;
     int result = MonitorSession(action, code, control.stopping, out, error, [&](QVariantMap& status) {
         const QDBusReply<QVariantMap> reply = Call(systemBus, "GetStatus");
         if (!reply.isValid()) { fail(reply.error().message()); return MonitorRead::Error; }
         status = reply.value();
+        pairingRequired = status.value("errorCode").toString() == "PAIRING_REQUIRED";
         if (amiibo == AmiiboScan::Waiting && status.value("connected").toBool())
         {
             if (!status.value("nfcSupported").toBool()) {
@@ -566,6 +583,8 @@ int Run(int argc, char** argv)
         }
         return MonitorRead::Ready;
     });
+    // The service already stops the worker when a reconnect requires pairing.
+    if (pairingRequired) return result;
     out << "Stopping session...\n" << Qt::flush;
     if (!checked(Call(systemBus, "StopSession"))) result = 1;
     // The service also tears down the worker if this D-Bus owner disappears.

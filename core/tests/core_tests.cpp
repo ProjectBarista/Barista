@@ -85,6 +85,10 @@ int main()
     check(barista::api::ClassifyDiagnosticMessage("pairing AP was stopped by the driver") == "AP_START_FAILED");
     check(barista::api::ClassifyDiagnosticMessage("Wi-Fi AP was stopped externally") == "AP_STOPPED_EXTERNALLY");
     check(barista::api::AdviceForDiagnostic("PAIRING_TIMEOUT").action.find("SYNC") != std::string_view::npos);
+    check(barista::api::ClassifyDiagnosticMessage("no saved credentials for AP 00:11:22:33:44:55") == "PAIRING_REQUIRED");
+    check(barista::api::IsKnownDiagnosticCode("PAIRING_REQUIRED"));
+    check(barista::api::DiagnosticSeverity("PAIRING_REQUIRED") == "error");
+    check(barista::api::AdviceForDiagnostic("PAIRING_REQUIRED").action.find("Pair a GamePad") != std::string_view::npos);
     check(barista::api::IsKnownDiagnosticCode("NETWORK_SUBNET_CONFLICT"));
     check(barista::api::DiagnosticSeverity("NETWORK_SUBNET_CONFLICT") == "warning");
     check(barista::api::AdviceForDiagnostic("NETWORK_SUBNET_CONFLICT").summary.find("192.168.1.0/24") != std::string_view::npos);
