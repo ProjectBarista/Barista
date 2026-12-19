@@ -1,5 +1,6 @@
 #include "window.h"
 #include "amiibo_catalog.h"
+#include "api/diagnostics.h"
 #include "desktop_streamer.h"
 #ifdef BARISTA_DESKTOP_CLIENT
 #include "api/controller_input.h"
@@ -872,8 +873,50 @@ int main(int argc, char** argv)
         status.running = true; status.phase = barista::api::SessionPhase::Runtime; apply();
         Check(!errorRetry->isEnabled(),"retry cannot start another session while one is running");
         status.running = false; status.phase = barista::api::SessionPhase::Idle;
-        status.error.reset(); apply();
-        Check(errorDetails->isHidden() && errorRetry->isHidden(),"recovery hides error actions");
+        status.interfaceName = "wlan0";
+        const auto advice = barista::api::AdviceForDiagnostic("PAIRING_REQUIRED");
+        status.error = barista::api::Error{.code=barista::api::ErrorCode::Failed,.message=std::string(advice.summary),
+            .diagnosticCode="PAIRING_REQUIRED",.action=std::string(advice.action)};
+        tabs->setCurrentIndex(0);
+        apply();
+        emit client->GamePads({{"00:11:22:33:44:55","Living room GamePad"}});
+        Check(notice->isVisible() && gamepadStep->text() == "Pairing required" &&
+            start->text() == "Pair a GamePad" && start->isEnabled() && errorRetry->isHidden() && !errorRetry->isEnabled(),
+            "missing credentials offer pairing instead of retry even with a cached GamePad");
+        screenshot("pairing-required.png");
+        start->click();
+        apply();
+        Check(tabs->currentIndex() == 1 && pair->isEnabled() && pairingContent->isHidden() &&
+            window.findChild<QLabel*>("pairingHint")->isHidden() && operations == operationsBeforeRetry,
+            "the prompt opens pairing instructions without taking over Wi-Fi or showing a failed pairing");
+        back->click();
+        interfaceCombo->setCurrentIndex(interfaceCombo->findData("wlan1"));
+        Check(start->text() == "Connect GamePad" && notice->isHidden(),
+            "the missing pairing notice belongs to the adapter that failed");
+        interfaceCombo->setCurrentIndex(interfaceCombo->findData("wlan0"));
+        start->click();
+        QTimer::singleShot(0,[] {
+            if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                for (auto* button : dialog->buttons())
+                    if (dialog->buttonRole(button) == QMessageBox::AcceptRole) { button->click(); return; }
+                dialog->reject();
+            }
+        });
+        pair->click();
+        Check(cancelPair->isVisible() && !pair->isEnabled() && !pairingSymbols->isVisible(),
+            "confirmed pairing waits for fresh status despite the previous reconnect error");
+        status.error.reset();
+        status.running = true; status.ownedByCaller = true;
+        status.phase = barista::api::SessionPhase::Pairing; apply();
+        Check(pairingSymbols->isVisible(), "the new pairing session shows its symbols when ready");
+        status.phase = barista::api::SessionPhase::Runtime; status.gamePadConnected = true; apply();
+        Check(tabs->currentIndex() == 0 && sessionPanel->isVisible() && cancelPair->isHidden(),
+            "pairing from the prompt returns to Home with the new connection");
+        status.gamePadConnected = false; status.running = false;
+        status.phase = barista::api::SessionPhase::Idle;
+        apply();
+        Check(errorDetails->isHidden() && errorRetry->isHidden() && start->text() == "Connect GamePad",
+            "recovery hides error actions and restores Connect");
         QTemporaryDir logs;
         Check(logs.isValid(),"temporary session log directory");
         QFile sessionLog(logs.filePath("session.log"));

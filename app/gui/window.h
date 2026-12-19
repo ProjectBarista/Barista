@@ -54,6 +54,7 @@ private:
     };
     enum class NodeState { Idle, Active, Lit, Error };
     bool ConfirmWifi(bool pairing, const QString& interface);
+    bool ShouldOfferPairing() const;
     barista::api::SessionMode Mode() const;
     void ApplyGamePads(const std::vector<barista::api::GamePad>& gamePads);
     void RefreshSavedGamePads();
@@ -80,7 +81,7 @@ private:
     QLineEdit *m_code, *m_country, *m_endpoint;
     QLabel *m_status, *m_message, *m_description, *m_hint, *m_details, *m_supportId;
     QFrame* m_messageFrame;
-    QLabel *m_pairTitle, *m_pairInstructions, *m_pairStage;
+    QLabel *m_pairTitle, *m_pairInstructions, *m_pairStage, *m_pairHint;
     QStackedWidget* m_pairContent;
     QLabel *m_gamepadState, *m_gamepadPhase, *m_gamepadMode, *m_gamepadIface, *m_gamepadBattery;
     QLabel *m_appName, *m_appLock, *m_appLastSeen, *m_appSocket, *m_appIdleLogo, *m_appLogo;
@@ -132,7 +133,6 @@ private:
     WindowsUpdatePanel* m_windowsUpdates = nullptr;
     QString m_radioSetupProgress;
     bool m_confirmedEmptyPads = false;
-    bool NeedsInitialPairing() const;
 #endif
     QString m_logDirectory, m_supportReport;
     QStringList m_availableInterfaces;

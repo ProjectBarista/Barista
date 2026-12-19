@@ -34,7 +34,8 @@ class FakeBackend final : public barista::drh::SessionBackend
 {
 public:
 	bool channel_search_active = false;
-	std::string start_error;
+	std::string pairing_error;
+	std::string runtime_error;
 	std::optional<std::string> status_event;
 	int start_count = 0;
 	bool pairing_channel_search_active() const override { return channel_search_active; }
@@ -43,7 +44,7 @@ public:
 	barista::drh::BackendResult start_pairing(const barista::drh::PairStartRequest& request) override
 	{
 		++start_count;
-		if (!start_error.empty()) return {false, start_error};
+		if (!pairing_error.empty()) return {false, pairing_error};
 		m_snapshot.phase = "pairing";
 		m_snapshot.base_interface = request.interface_name;
 		m_snapshot.ap_interface = request.interface_name;
@@ -67,7 +68,7 @@ public:
 	barista::drh::BackendResult start_runtime(const barista::drh::PairStartRequest& request) override
 	{
 		++start_count;
-		if (!start_error.empty()) return {false, start_error};
+		if (!runtime_error.empty()) return {false, runtime_error};
 		m_snapshot.phase = "runtime";
 		m_snapshot.base_interface = request.interface_name;
 		m_snapshot.ap_interface = request.interface_name;
@@ -280,7 +281,7 @@ int main()
 		{
 			auto backend = std::make_unique<FakeBackend>();
 			auto* radio = backend.get();
-			if (failed_start) radio->start_error = "runtime AP failed";
+			if (failed_start) radio->pairing_error = "pairing AP failed";
 			barista::drh::ServerCore automatic_core(std::move(backend));
 			barista::drh::AutomaticCycleConfig config;
 			config.request = {"wlan-test", *barista::drh::MacAddress::parse("00:11:22:33:44:55"),
@@ -318,28 +319,47 @@ int main()
 	{
 		auto backend = std::make_unique<FakeBackend>();
 		auto* radio = backend.get();
-		radio->start_error = "wireless regulatory domain marks the selected AP channel no-IR";
+		radio->runtime_error = "wireless regulatory domain marks the selected AP channel no-IR";
 		barista::drh::ServerCore automatic_core(std::move(backend));
 		barista::drh::AutomaticCycleConfig config;
 		config.request = {"wlan-test", *barista::drh::MacAddress::parse("00:11:22:33:44:55"),
 			*barista::drh::PairingCode::from_numeric(123)};
 		config.pairing_enabled = false;
+		config.check_duration = std::chrono::seconds(0);
 		std::ostringstream events;
 		auto* previous_output = std::cout.rdbuf(events.rdbuf());
 		automatic_core.start_automatic(config);
+		automatic_core.process_backend_events();
 		std::cout.rdbuf(previous_output);
 		expect(contains(events.str(), "BARISTA_EVENT|error|wifi|AP_REGULATORY_BLOCKED"),
 			"runtime startup failures must report their actionable diagnostic");
+		expect(radio->start_count == 2, "other runtime failures should retain automatic retries");
 
-		radio->start_error = "no saved credentials for AP 00:11:22:33:44:55";
+		radio->runtime_error = "no saved credentials for AP 00:11:22:33:44:55";
+		const auto previous_starts = radio->start_count;
+		events.str("");
+		previous_output = std::cout.rdbuf(events.rdbuf());
+		automatic_core.start_automatic(config);
+		for (int poll = 0; poll < 3; ++poll) automatic_core.process_backend_events();
+		std::cout.rdbuf(previous_output);
+		const auto output = events.str();
+		expect(contains(output, "BARISTA_EVENT|error|pairing|PAIRING_REQUIRED\n") &&
+			output.find("PAIRING_REQUIRED") == output.rfind("PAIRING_REQUIRED"),
+			"reconnecting without credentials must request pairing once");
+		expect(!contains(output, "ENGINE_START_FAILED") && !contains(output, "00:11:22:33:44:55"),
+			"missing credentials should not report an engine failure or expose the AP address");
+		expect(radio->start_count == previous_starts + 1 &&
+			automatic_core.state().phase == barista::drh::SessionPhase::Idle,
+			"a reconnect without credentials must stay idle without retrying or starting pairing");
+
 		config.pairing_enabled = true;
 		events.str("");
 		previous_output = std::cout.rdbuf(events.rdbuf());
 		automatic_core.start_automatic(config);
 		std::cout.rdbuf(previous_output);
-		const auto pairing = events.str().find("PAIRING_CYCLE_STARTED");
-		expect(pairing != std::string::npos, "missing saved credentials should start pairing");
-		expect(!contains(events.str().substr(0, pairing), "BARISTA_EVENT|error|"),
+		expect(automatic_core.state().phase == barista::drh::SessionPhase::Pairing &&
+			contains(events.str(), "PAIRING_CYCLE_STARTED"), "missing saved credentials should start pairing");
+		expect(!contains(events.str(), "BARISTA_EVENT|error|"),
 			"an initial discovery check with no credentials must not report a spurious error");
 	}
 

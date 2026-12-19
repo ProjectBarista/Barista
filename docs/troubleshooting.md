@@ -18,6 +18,18 @@ and packet dumps are replaced with redaction markers. Detailed unsanitized engin
 logs remain available to administrators for local investigation and should be
 reviewed before being shared.
 
+## Pairing required when reconnecting
+
+If Barista shows `PAIRING_REQUIRED`, it couldn't load a saved pairing for the
+selected Wi-Fi adapter. A GamePad can still appear in the saved list. On Home,
+choose **Pair a GamePad**, then select **Pair**. Wait for the four symbols
+before pressing SYNC on the GamePad.
+
+In a terminal, use `barista --pair --interface wlan0` with your adapter name.
+Add `--mode controller` for controller-only sessions.
+
+[View the pairing prompt](screenshots/pairing-required.png)
+
 ## Pairing search
 
 If the pairing AP becomes ready but the GamePad returns to its pairing screen

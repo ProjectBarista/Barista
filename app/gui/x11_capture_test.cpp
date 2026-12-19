@@ -21,7 +21,10 @@ int main(int argc, char** argv)
     QWidget window;
     window.setWindowTitle("Barista X11 capture fixture");
     window.setStyleSheet("background-color: rgb(200, 40, 90)");
-    window.setGeometry(50, 50, 640, 360);
+    // Xvfb can report a different screen size than the one requested by CTest.
+    QRect fixture(0, 0, 640, 360);
+    fixture.moveCenter(QGuiApplication::primaryScreen()->geometry().center());
+    window.setGeometry(fixture);
     window.show();
     QEventLoop exposed;
     QTimer::singleShot(200, &exposed, &QEventLoop::quit);
@@ -50,7 +53,7 @@ int main(int argc, char** argv)
         return 2;
     }
     window.setCursor(Qt::CrossCursor);
-    QCursor::setPos(220, 140);
+    QCursor::setPos(window.mapToGlobal(QPoint(170, 90)));
     QApplication::processEvents();
     QString cursorError;
     const auto cursorFrame =

@@ -467,7 +467,7 @@ void Service::RecordDiagnostic(const QString& code, const QString& component, co
     if (severity == "error")
     {
         m_errorCode = code;
-        if (m_error.isEmpty())
+        if (m_error.isEmpty() || code == "PAIRING_REQUIRED")
             m_error = QString::fromUtf8(advice.summary.data(), static_cast<qsizetype>(advice.summary.size()));
     }
     else if (code == "SYSTEM_PREPARATION_SUCCEEDED" || code == "PAIRING_READY" ||
@@ -548,6 +548,10 @@ void Service::ProcessWorkerOutput()
         qWarning() << "Discarding an overlong radio-engine log line";
         m_workerOutput.clear();
     }
+    // The engine has stopped discovery. Release the session so the caller can
+    // start an explicit pairing while keeping the reason visible in GetStatus.
+    if (m_errorCode == "PAIRING_REQUIRED" && !m_stopping && m_worker.state() == QProcess::Running)
+        StopWorker();
 }
 
 QStringList Service::SupportLogFiles() const
@@ -945,7 +949,7 @@ void Service::StopWorker()
 {
     m_controller.Stop(); m_input.reset();
     if (m_worker.state() != QProcess::NotRunning) {
-        if (!m_stopping) RecordDiagnostic("SESSION_STOPPED");
+        if (!m_stopping && m_errorCode != "PAIRING_REQUIRED") RecordDiagnostic("SESSION_STOPPED");
         m_stopping = true; m_phase = "stopping"; m_worker.terminate();
     }
     else { m_owner.clear(); m_connected = false; m_batteryAvailable = false; m_battery = 0; m_phase = "idle"; }
