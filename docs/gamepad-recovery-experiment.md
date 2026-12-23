@@ -1938,3 +1938,76 @@ seed a single-radio clock, subject to validation after AP setup. The
 can provide a coarse observation from a second radio. Its last-update
 timestamp has roughly 10 ms accuracy and can refer to a different frame.
 Neither alternative is currently used to set media time.
+
+## Single-radio rtw89 AP clock
+
+Experimental as of 2026-12-22. Physical results are pending. This tests
+whether using the beaconing AP's clock restores audio and video on an
+adapter whose RX timer has a different origin. One adapter hosts the AP
+and its existing monitor interface. No second adapter or driver patch is
+required for this experiment.
+
+### Automatic selection
+
+1. Try the validated binary AP TSF file on any driver.
+2. For recognized rtw89 drivers, try the active AP port through debugfs.
+   The driver name selects the MAC layout. An optional `_git` suffix is
+   accepted. The RTL8852BE uses AX and the RTL8922AE uses BE.
+3. If neither source validates, use radiotap RX on the AP radio. This is
+   also the path for MediaTek, Intel, rtw88 and unknown drivers without an
+   exporter. They never use rtw89 addresses. RX time alone has an unknown
+   offset from AP time. Until the first usable RX timestamp, the transport
+   retains its elapsed-time fallback.
+
+The engine checks all five CMAC0 configuration words after AP startup.
+Exactly one port must be enabled, in AP mode and transmitting beacons.
+It assumes Barista is the only AP on that MAC. It skips ambiguous layouts
+and never probes CMAC1. The [register definitions](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw89/reg.h)
+give port 0 configuration and TSF low addresses of `0xc400` and `0xc438`
+for AX, or `0x10400` and `0x10438` for BE. Each port adds `0x40`.
+
+The engine selects a four-byte address through
+[`rtw89/read_reg`](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw89/debug.c).
+It never writes a hardware register. Avoid running register probes during
+the session. The selector is shared. The engine selects the TSF low word
+once and verifies the echoed address and width on every read. The media
+protocol uses the low 32 bits, so reads can span wire rollover without a
+high-word transaction. Seven advancing samples must pass the same spread
+check as the binary reference. Reads taking over 1 ms are discarded.
+
+During playback a separate thread samples every 100 ms. Automatic mode
+keeps radiotap running in parallel. After 250 ms without a validated
+register sample, the transport can switch to an RX estimate at most 100 ms
+old. It aligns RX time to the extrapolated AP time once, then tracks drift
+within the existing reference limits. It ignores late register results and
+disables the phase search for the whole register session. A full second
+without a usable update expires the reference. Stop and restart the Barista
+AP session if that happens. The standalone profiling override
+`DRCD_AP_TSF_CLOCK=1` deliberately requires registers and has no fallback.
+
+### Physical comparison and rollback
+
+Use separate Release builds with `-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON`
+and `-DBARISTA_PORTABLE_TSF_TRIAL=OFF`. Leave `BARISTA_BEACON_TSF_INTERFACE`
+empty and the standalone overrides unset. Set `-DBARISTA_TEST_RX_TSF=ON`
+for the control and `OFF` for the trial. Use the same channel, distance,
+media, encoder and keyframe policy in both runs.
+
+- Verify the installed engine hash and the active source in the support log.
+  Look for `validated AP register TSF`, the driver, MAC, port and spread.
+  A log saying `trying radiotap RX` explains why direct validation failed.
+  `using radiotap RX TSF` confirms the first RX sample. A backup sample
+  alone does not mean a switch occurred.
+- While both estimates are fresh, `ap_minus_rx_us` reports their signed
+  difference modulo 2^32 every five seconds. A positive value means the
+  AP is ahead. RX latency biases this measurement. `switched to AP-aligned
+  radiotap RX` records a live handoff.
+- Record time to first visible video, sound from a known audible source,
+  interruptions, send errors and resync rate. Repeat after restarting the
+  AP. Restore the retained engine if playback worsens.
+
+Offline tests cover driver selection, ambiguous ports, changed selectors,
+wire rollover, clock loss and delayed reads. A Windows simulation of the
+transport with mocked Linux I/O bridged a 600-second offset during a
+1.15-second read stall for both layouts. Real Linux driver timing and
+GamePad playback remain unverified.

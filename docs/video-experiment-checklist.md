@@ -337,6 +337,12 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   Verify the binary TSF exporter separately where one exists. Record reference
   stability and actual playback for each run. See [the large offset experiment](gamepad-recovery-experiment.md#large-ap-clock-offsets).
 
+- [ ] **Compare single-radio AX and BE clocks, physical results pending.**
+  Compare automatic register selection with forced RX on the RTL8922AE and
+  RTL8852BE. Record the selected port, AP minus RX estimate, video and sound.
+  Verify startup fallback separately on a driver without register access.
+  See [the single-radio procedure](gamepad-recovery-experiment.md#single-radio-rtw89-ap-clock).
+
 Further candidates need a concrete hypothesis before becoming trials:
 
 - Content-dependent transition load: colored fades and sliding graphics,

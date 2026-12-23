@@ -31,9 +31,8 @@ struct RuntimePacket
 struct RuntimeTransportConfig
 {
 	std::string interface_name;
-	// Optional monitor-mode interface on the same PHY. Linux radiotap RX
-	// headers expose the hardware TSF even when the driver has no sysfs TSF
-	// file, which is required for the GamePad media clock.
+	// Optional monitor on the same PHY. Its RX timer may have a different
+	// origin from the AP TSF, so a live handoff needs an explicit offset.
 	std::string tsf_monitor_interface;
 	std::string console_address = "192.168.1.10";
 	std::string gamepad_address = "192.168.1.11";
@@ -111,8 +110,8 @@ public:
 	void cancel_nfc_scan(uint32_t generation) override;
 	barista::api::NfcScanStatus nfc_scan() const override;
 	// Media time in microseconds. Direct AP sources and the optional independent
-	// beacon clock keep one epoch. An RX monitor estimates time when no exporter
-	// exists, falling back to elapsed time until it receives a valid sample.
+	// beacon clock keep one epoch. An RX monitor estimates time when no direct
+	// source is available, with elapsed time until the first valid sample.
 	uint32_t timestamp_us() const;
 
 private:

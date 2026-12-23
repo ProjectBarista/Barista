@@ -10,8 +10,9 @@
 namespace barista::drh
 {
 // One reference for the lifetime of an AP. Samples must measure AP time
-// directly (beacon bodies or a binary driver exporter), never RX radiotap
-// time. The caller serializes reads and updates. All units are microseconds.
+// directly (beacon bodies, driver exporter or AP registers) for acquisition.
+// An aligned backup can track drift only within the locked clock's bounds.
+// The caller serializes reads and updates. All units are microseconds.
 class ReferenceTsfClock
 {
 public:

@@ -44,6 +44,11 @@ public:
 
     bool Initialized() const { return m_initialized; }
 
+    int64_t SampleAgeUs(int64_t nowUs) const
+    {
+        return m_initialized ? std::max<int64_t>(0, nowUs - m_sampledAtUs) : -1;
+    }
+
     std::optional<uint32_t> Timestamp(int64_t nowUs) const
     {
         if (!m_initialized)
