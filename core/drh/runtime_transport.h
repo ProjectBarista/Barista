@@ -110,9 +110,9 @@ public:
 	void cancel_nfc_scan();
 	void cancel_nfc_scan(uint32_t generation) override;
 	barista::api::NfcScanStatus nfc_scan() const override;
-	// Best available reading of the AP TSF clock, in microseconds. A sysfs TSF
-	// exporter is preferred, followed by radiotap samples from the configured
-	// monitor interface. It is zero-based only when neither source is available.
+	// Media time in microseconds. Direct AP sources and the optional independent
+	// beacon clock keep one epoch. An RX monitor estimates time when no exporter
+	// exists, falling back to elapsed time until it receives a valid sample.
 	uint32_t timestamp_us() const;
 
 private:

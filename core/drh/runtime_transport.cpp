@@ -5,6 +5,9 @@
 #include "monitor_tsf_estimator.h"
 #include "monitor_tsf_sample.h"
 #include "monitor_phase_trial.h"
+#include "reference_tsf_clock.h"
+#include "beacon_tsf_sample.h"
+#include "mac_address.h"
 
 #include <array>
 #include <algorithm>
@@ -14,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
@@ -582,12 +586,25 @@ public:
 		const auto clock_driver = m_config.interface_name.empty() ? std::filesystem::path{} :
 			std::filesystem::canonical(std::filesystem::path("/sys/class/net") /
 				m_config.interface_name / "device/driver", driver_error);
-		const bool automatic_ap_clock = !ap_clock && !driver_error &&
+		const char* file_override = std::getenv("DRCD_TSF_FILE");
+		const bool automatic = !ap_clock && !(file_override && *file_override);
+		const bool automatic_ap_clock = automatic && !driver_error &&
 			clock_driver.filename() == "rtw89_8852be";
+#ifdef BARISTA_BEACON_TSF_INTERFACE
+		if (!m_config.interface_name.empty() && automatic)
+		{
+			if (!open_beacon_clock(BARISTA_BEACON_TSF_INTERFACE, error))
+			{
+				close_sockets();
+				return false;
+			}
+		}
+		else
+#endif
 #ifdef BARISTA_TEST_RX_TSF
 		// Exercise the same RX path on known-good adapters in both A/B builds.
 		// Leave loopback fixtures and explicitly selected clock sources alone.
-		if (!m_config.interface_name.empty() && !ap_clock && !std::getenv("DRCD_TSF_FILE"))
+		if (!m_config.interface_name.empty() && automatic)
 		{
 			open_tsf_monitor();
 			if (m_tsf_monitor_fd < 0)
@@ -610,7 +627,11 @@ public:
 		}
 		else
 		{
-			open_tsf_file();
+			if (!open_tsf_file(error))
+			{
+				close_sockets();
+				return false;
+			}
 			if (m_tsf_fd < 0)
 				open_tsf_monitor();
 		}
@@ -655,8 +676,8 @@ public:
 		bool* would_block = nullptr)
 	{
 		if (would_block) *would_block = false;
-		if (m_ap_clock && (channel == RuntimeChannel::Audio || channel == RuntimeChannel::Video)
-			&& !m_ap_clock->healthy())
+		if ((channel == RuntimeChannel::Audio || channel == RuntimeChannel::Video) &&
+			((m_ap_clock && !m_ap_clock->healthy()) || !reference_healthy()))
 		{
 			++m_send_errors;
 			error = "AP TSF clock unavailable/stale; refusing media with a different clock";
@@ -824,16 +845,12 @@ public:
 	{
 		if (m_ap_clock)
 			return m_ap_clock->timestamp();
-		if (m_tsf_fd >= 0)
-		{
-			uint64_t tsf = 0;
-			if (::pread(m_tsf_fd, &tsf, sizeof(tsf), 0) == sizeof(tsf))
-				return static_cast<uint32_t>(tsf);
-		}
 		// Publish/read the hardware value and its host time as one sample.
 		// Independent atomics can combine values from two different packets.
 		std::lock_guard clock_lock(m_clock_mutex);
 		const auto nowUs = SteadyMicroseconds();
+		if (m_tsf_fd >= 0 || m_beacon_bssid)
+			return m_reference.Timestamp(nowUs).value_or(0);
 		if (const auto tsf = m_monitor_clock.Timestamp(nowUs))
 		{
 #ifdef BARISTA_PORTABLE_TSF_TRIAL
@@ -862,6 +879,16 @@ private:
 		bool clock_failure_reported = false;
 		while (!m_stop.load())
 		{
+			if (m_tsf_fd >= 0 && steady_clock::now() >= next_clock_sample)
+			{
+				sample_tsf_file();
+				next_clock_sample = steady_clock::now() + milliseconds(100);
+			}
+			if ((m_tsf_fd >= 0 || m_beacon_bssid) && !reference_healthy() && !clock_failure_reported)
+			{
+				queue_status("Media clock: AP reference expired or changed; restart the session to acquire a new reference");
+				clock_failure_reported = true;
+			}
 			if (m_ap_clock && steady_clock::now() >= next_clock_sample)
 			{
 				const bool healthy = m_ap_clock->update();
@@ -907,7 +934,7 @@ private:
 
 			const auto now = steady_clock::now();
 #ifdef BARISTA_EXPERIMENTAL_MONITOR_CLOCK
-			if (m_tsf_monitor_fd >= 0 && now >= next_clock_report)
+			if (m_tsf_monitor_fd >= 0 && !m_beacon_bssid && now >= next_clock_report)
 			{
 				std::lock_guard clock_lock(m_clock_mutex);
 				const auto age = m_monitor_clock.SampleAgeUs(SteadyMicroseconds());
@@ -1569,7 +1596,8 @@ private:
 
 	void maybe_mark_session_ready()
 	{
-		if (m_session_ready_announced || !m_input_seen.load() || !m_uvc_uac_reply_seen.load())
+		if (m_session_ready_announced || !m_input_seen.load() || !m_uvc_uac_reply_seen.load() ||
+			!reference_healthy())
 			return;
 		m_session_ready_announced = true;
 		m_ready_event.store(true);
@@ -1582,7 +1610,8 @@ private:
 		const auto now = std::chrono::steady_clock::now();
 		m_waiting_for_streaming.store(current.waiting_for_streaming);
 #ifdef BARISTA_PORTABLE_TSF_TRIAL
-		if (m_session_ready_announced && m_tsf_monitor_fd >= 0 && !m_link_reset_requested.load())
+		if (m_session_ready_announced && m_tsf_monitor_fd >= 0 && !m_beacon_bssid &&
+			!m_link_reset_requested.load())
 		{
 			std::optional<std::string> report;
 			{
@@ -1673,23 +1702,111 @@ private:
 		return true;
 	}
 
-	void open_tsf_file()
+	bool reference_healthy() const
 	{
+		if (m_tsf_fd < 0 && !m_beacon_bssid)
+			return true;
+		std::lock_guard lock(m_clock_mutex);
+		return m_reference.Healthy(SteadyMicroseconds());
+	}
+
+	bool sample_tsf_file()
+	{
+		// Expect the binary u64 ABI of the original mac80211 TSF exporter.
+		// Read one extra byte to reject longer textual or structured data.
+		std::array<uint8_t, 9> bytes{};
+		const auto before = SteadyMicroseconds();
+		const auto count = ::pread(m_tsf_fd, bytes.data(), bytes.size(), 0);
+		const auto after = SteadyMicroseconds();
+		if (count <= 0)
+			return false;
+		std::lock_guard lock(m_clock_mutex);
+		return m_reference.SampleFile(std::span<const uint8_t>(bytes.data(), count), before, after);
+	}
+
+	bool open_tsf_file(std::string& error)
+	{
+		const auto* override_path = std::getenv("DRCD_TSF_FILE");
+		const bool required = override_path && *override_path;
 		std::vector<std::string> paths;
-		if (const char* override_path = std::getenv("DRCD_TSF_FILE"); override_path && *override_path)
+		if (required)
 			paths.emplace_back(override_path);
-		paths.emplace_back("/sys/class/net/" + m_config.interface_name + "/device/tsf");
-		paths.emplace_back("/sys/class/net/" + m_config.interface_name + "/tsf");
+		else if (!m_config.interface_name.empty())
+		{
+			const auto base = "/sys/class/net/" + m_config.interface_name;
+			paths = {base + "/device/tsf", base + "/tsf"};
+		}
 		for (const auto& path : paths)
 		{
-			m_tsf_fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-			if (m_tsf_fd >= 0)
+			m_tsf_fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+			if (m_tsf_fd < 0)
+				continue;
+			for (int i = 0; i < 12; ++i)
 			{
-				queue_status("Media clock: hardware Wi-Fi TSF from " + path);
-				return;
+				if (i)
+					std::this_thread::sleep_for(std::chrono::milliseconds(4));
+				if (sample_tsf_file())
+				{
+					queue_status("Media clock: validated binary AP TSF from " + path +
+						" spread_us=" + std::to_string(m_reference.SpreadUs()));
+					return true;
+				}
+			}
+			queue_status("Media clock: rejected invalid or unstable TSF file " + path);
+			::close(m_tsf_fd);
+			m_tsf_fd = -1;
+			m_reference = {};
+		}
+		if (required)
+			error = "Explicit TSF file unavailable or invalid; refusing a different clock";
+		return !required;
+	}
+
+#ifdef BARISTA_BEACON_TSF_INTERFACE
+	bool open_beacon_clock(const std::string& observer, std::string& error)
+	{
+		const std::filesystem::path net("/sys/class/net");
+		const auto ap = net / m_config.interface_name;
+		const auto monitor = net / observer;
+		std::error_code ec;
+		int type = 0;
+		std::string address;
+		if (std::filesystem::equivalent(ap / "phy80211", monitor / "phy80211", ec) || ec ||
+			!(std::ifstream(monitor / "type") >> type) || type != 803 ||
+			!(std::ifstream(ap / "address") >> address) || !(m_beacon_bssid = MacAddress::parse(address)))
+		{
+			error = "Beacon clock requires a radiotap monitor on a different physical radio";
+			return false;
+		}
+		m_config.tsf_monitor_interface = observer;
+		open_tsf_monitor();
+		if (m_tsf_monitor_fd < 0)
+		{
+			error = "Cannot open independent beacon monitor " + observer;
+			return false;
+		}
+		// Obtain an epoch before any media can be published. Never splice a
+		// different reference into an active stream.
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+		while (std::chrono::steady_clock::now() < deadline)
+		{
+			pollfd fd{m_tsf_monitor_fd, POLLIN, 0};
+			const auto result = ::poll(&fd, 1, 50);
+			if ((result < 0 && errno != EINTR) || (fd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+				break;
+			if (result > 0 && (fd.revents & POLLIN))
+				drain_tsf_monitor();
+			if (reference_healthy())
+			{
+				queue_status("Media clock: independent AP beacon reference on " + observer +
+					" spread_us=" + std::to_string(m_reference.SpreadUs()));
+				return true;
 			}
 		}
+		error = "No stable matching AP beacons in 3s; check the independent monitor channel";
+		return false;
 	}
+#endif
 
 	void open_tsf_monitor()
 	{
@@ -1702,12 +1819,12 @@ private:
 		if (interface_index == 0)
 		{
 			queue_status("Media clock: TSF monitor " + m_config.tsf_monitor_interface +
-				" unavailable; using transport-relative fallback");
+				(m_beacon_bssid ? " unavailable" : " unavailable; using transport-relative fallback"));
 			return;
 		}
 
-		m_tsf_monitor_fd = ::socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
-			htons(ETH_P_ALL));
+		// Do not queue frames from unrelated radios before bind selects the interface.
+		m_tsf_monitor_fd = ::socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 		if (m_tsf_monitor_fd < 0)
 		{
 			queue_status("Media clock: could not open TSF monitor " +
@@ -1735,6 +1852,8 @@ private:
 			m_tsf_monitor_fd = -1;
 			return;
 		}
+		if (m_beacon_bssid)
+			return;
 		queue_status("Media clock: waiting for hardware TSF on " +
 			m_config.tsf_monitor_interface + "; kernel RX timestamps remove socket queue delay");
 #ifdef BARISTA_EXPERIMENTAL_MONITOR_CLOCK
@@ -1750,11 +1869,15 @@ private:
 	void drain_tsf_monitor()
 	{
 		std::array<uint8_t, 8192> packet{};
-		for (;;)
+		// Yield to control and input even on a busy observer channel.
+		for (unsigned batch = 0; batch < 128; ++batch)
 		{
+			sockaddr_ll source{};
 			alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(timespec))> control{};
 			iovec buffer{packet.data(), packet.size()};
 			msghdr message{};
+			message.msg_name = &source;
+			message.msg_namelen = sizeof(source);
 			message.msg_iov = &buffer;
 			message.msg_iovlen = 1;
 			message.msg_control = control.data();
@@ -1790,8 +1913,19 @@ private:
 			const auto sampledAt = MonitorTsfSampleTime(
 				steadyBefore + (steadyAfter - steadyBefore) / 2, realtimeNs, *receivedNs);
 			if (!sampledAt) continue;
-			const auto tsf = ReadRadiotapTsf(
-				std::span<const uint8_t>(packet.data(), static_cast<size_t>(size)));
+			const auto bytes = std::span<const uint8_t>(packet.data(), static_cast<size_t>(size));
+			if (m_beacon_bssid)
+			{
+				if (source.sll_pkttype == PACKET_OUTGOING || steadyAfter - *sampledAt > 100000)
+					continue;
+				if (const auto tsf = ReadBeaconTsf(bytes, m_beacon_bssid->bytes))
+				{
+					std::lock_guard lock(m_clock_mutex);
+					m_reference.Update(*tsf, *sampledAt);
+				}
+				continue;
+			}
+			const auto tsf = ReadRadiotapTsf(bytes);
 			if (!tsf.has_value())
 				continue;
 			bool first_sample;
@@ -1823,6 +1957,8 @@ private:
 		m_tsf_monitor_fd = -1;
 		m_ap_clock.reset();
 		std::lock_guard clock_lock(m_clock_mutex);
+		m_beacon_bssid.reset();
+		m_reference = {};
 		m_monitor_clock = {};
 #ifdef BARISTA_PORTABLE_TSF_TRIAL
 		m_phase_trial = {};
@@ -1839,6 +1975,8 @@ private:
 	int m_unknown_fd = -1;
 	int m_tsf_fd = -1;
 	int m_tsf_monitor_fd = -1;
+	std::optional<MacAddress> m_beacon_bssid;
+	ReferenceTsfClock m_reference;
 	std::unique_ptr<ApTsfClock> m_ap_clock;
 	mutable std::mutex m_clock_mutex;
 #ifdef BARISTA_PORTABLE_TSF_TRIAL

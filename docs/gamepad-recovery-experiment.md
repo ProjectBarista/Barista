@@ -1847,3 +1847,94 @@ Do not combine multiple trial offsets into a single reference measurement.
 Offline coverage includes monotonic publication through wrap, biased clocks,
 delayed requests, transient recovery, large offsets, feedback loss, noisy
 beacons and rejection of a monitor sharing the AP's radio.
+
+## Large AP clock offsets
+
+Experimental as of 2026-12-22. No physical result yet. This trial checks
+whether replacing the initial time reference restores startup when the
+monitor counter runs at the expected rate but has a different origin.
+It makes no change to the host clock, radio clock, encoder or frame cadence.
+
+### Why measure the starting time
+
+A full 32-bit timestamp cycle lasts about 71.6 minutes. Even if every
+8,000-microsecond interval gave an immediate, unambiguous verdict, covering
+that cycle would take 536,871 guesses. The actual waiting bit and recovery
+requests cannot distinguish a late format from an early one or from loss.
+Do not extend the small-offset sweep to cover the entire counter.
+
+The [upstream rtw89 receive code](https://codebrowser.dev/linux/linux/drivers/net/wireless/realtek/rtw89/core.c.html#3540)
+uses a descriptor counter. The [AP port reader](https://codebrowser.dev/linux/linux/drivers/net/wireless/realtek/rtw89/mac.c.html#4918)
+reads per-link registers. Those separate sources warrant measurement. They
+do not prove that any given adapter has an offset. In particular, a log
+showing the first monitor sample near AP startup cannot establish the AP's
+actual beacon time. The AP-enabled event is not a timestamp for counter zero.
+
+### Two independent tests
+
+1. **Binary driver clock, one radio.** When a driver exports AP time as a
+   native-endian 64-bit microsecond value in the existing device or interface
+   TSF file, the engine now checks its size and progression. An explicit
+   `DRCD_TSF_FILE` on the standalone engine must validate or startup fails.
+   Automatically discovered unusable files are skipped before streaming.
+   This does not install a driver or add an exporter to a stock kernel.
+   Check for `validated binary AP TSF` in the engine log.
+2. **Independent beacons, two radios.** The second radio must be in monitor
+   mode on the AP channel before starting Barista and remain there for the
+   whole session. Use a separate physical radio on the same host. The engine
+   checks both PHYs, the monitor type and the beacon transmitter and BSSID.
+   No Wi-Fi credentials or media contents are needed. Only the AP timestamp
+   inside the beacon body supplies the clock. The observer's radiotap timer
+   is unrelated. The experiment can run even if the AP radio lacks RX TSFT.
+
+For the beacon test, build the Linux engine following [COMPILING.md](../COMPILING.md).
+Use separate build directories for control and trial. Add the following
+options to both builds to isolate this change.
+
+```sh
+-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON -DBARISTA_PORTABLE_TSF_TRIAL=OFF -DBARISTA_TEST_RX_TSF=OFF
+```
+
+Add `-DBARISTA_BEACON_TSF_INTERFACE=mon1` only to the trial, substituting the
+existing independent monitor. Leave standalone engine clock overrides unset.
+Use the same AP channel, adapter, distance, source and GamePad for both runs.
+The control can run the [observer](../scripts/observe-ap-clock.py) to
+estimate the original offset. Record which source the installed engine used.
+The trial must report `independent AP beacon reference`. Missing or unstable
+beacons cause startup to fail within about three seconds. A forced source
+never silently switches to the monitor estimator or the phase search.
+
+### Interpreting the result
+
+Both new paths need seven advancing samples. The clock compares offsets
+modulo 2^32, trims one sample at each extreme and requires the remaining
+spread to be at most 500 microseconds. It uses the second least delayed
+observation, then follows drift at up to 1,000 ppm. Driver reads take place
+outside the media threads. Short interruptions retain the last reference
+and advance it with monotonic time. A full second without a validated
+update blocks further media sends until a new AP session. Restart Barista's
+connection after clock loss. An isolated bad read can no longer inject a
+timestamp relative to the start of the process.
+
+Observer buffering and a stable driver bias can still shift every sample
+by the same amount. Record spread, estimated format age, time to visible
+video, sound from a known active source, resync rate and any interruptions.
+Repeat after a fresh start and compare with the control. A normal estimate
+with persistent failure warrants investigating delivery latency and decoder
+acceptance. Return to the control build to remove the beacon dependency.
+
+Offline simulations cover a reference 600 seconds ahead, 840 seconds
+behind, both signed boundaries, wire rollover, delayed samples, drift,
+frozen clocks, read errors, clock resets and mismatched beacons. Those
+results test the arithmetic and parser, not Linux radio behavior.
+
+### Other possible sources
+
+Linux [asks for TSF during AP startup](https://codebrowser.dev/linux/linux/net/mac80211/cfg.c.html#1718).
+The [callback is optional](https://codebrowser.dev/linux/linux/net/mac80211/driver-ops.c.html#247).
+On supported hardware a timestamped, per-interface kernel sample could
+seed a single-radio clock, subject to validation after AP setup. The
+[scan cache](https://codebrowser.dev/linux/linux/include/uapi/linux/nl80211.h.html#5337)
+can provide a coarse observation from a second radio. Its last-update
+timestamp has roughly 10 ms accuracy and can refer to a different frame.
+Neither alternative is currently used to set media time.

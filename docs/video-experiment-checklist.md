@@ -332,6 +332,11 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   adapters with stable monitor samples. Compare identical builds with the
   trial disabled and enabled. See [test instructions and limits](gamepad-recovery-experiment.md#portable-monitor-phase-experiment).
 
+- [ ] **Measure large AP clock offsets, physical results pending.**
+  Run an independent beacon reference against a control on the same adapter.
+  Verify the binary TSF exporter separately where one exists. Record reference
+  stability and actual playback for each run. See [the large offset experiment](gamepad-recovery-experiment.md#large-ap-clock-offsets).
+
 Further candidates need a concrete hypothesis before becoming trials:
 
 - Content-dependent transition load: colored fades and sliding graphics,
