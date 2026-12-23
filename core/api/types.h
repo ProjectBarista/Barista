@@ -217,6 +217,7 @@ struct StartSessionRequest
     SessionMode mode = SessionMode::Real;
     std::string regulatoryCountry;
     bool periodicKeyframes = false;
+    bool experimentalTsf = false;
 };
 
 struct PairRequest : StartSessionRequest

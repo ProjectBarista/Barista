@@ -25,9 +25,11 @@ must remain unprivileged.
 | `StartSession` | `interface: string`, `mode: string` | Empty on completion; compatibility entry point without a country override |
 | `StartSessionWithCountry` | `interface: string`, `mode: string`, `regulatoryCountry: string` | Empty on completion |
 | `StartSessionWithOptions` | `interface: string`, `mode: string`, `regulatoryCountry: string`, `periodicKeyframes: bool` | Empty on completion |
+| `StartSessionWithMediaOptions` | `interface: string`, `mode: string`, `regulatoryCountry: string`, `periodicKeyframes: bool`, `experimentalTsf: bool` | Empty on completion |
 | `Pair` | `interface: string`, `code: string`, `mode: string` | Empty on completion; compatibility entry point without a country override |
 | `PairWithCountry` | `interface: string`, `code: string`, `mode: string`, `regulatoryCountry: string` | Empty on completion |
 | `PairWithOptions` | `interface: string`, `code: string`, `mode: string`, `regulatoryCountry: string`, `periodicKeyframes: bool` | Empty on completion |
+| `PairWithMediaOptions` | `interface: string`, `code: string`, `mode: string`, `regulatoryCountry: string`, `periodicKeyframes: bool`, `experimentalTsf: bool` | Empty on completion |
 | `StopSession` | none | Empty on completion |
 | `SubmitDesktopText` | `text: s` | Empty; queue up to 1,024 printable ASCII characters for desktop typing |
 | `SubmitDesktopInput` | `report: ay` | Accepts a 128-byte report, optionally with 24 bytes of motion data, or empty bytes to release input |
@@ -41,6 +43,13 @@ must remain unprivileged.
 Methods without `periodicKeyframes` use the default of `false`. Passing
 `true` enables a scheduled refresh after 60 pictures without a keyframe
 for that session. Both modes honor GamePad requests immediately.
+
+Methods without `experimentalTsf` keep the existing clock selection.
+Set `experimentalTsf` to `true` to try the AP clock for audio and video
+timestamps and fall back to radiotap RX on the same adapter when the
+AP clock cannot be validated. The two options are independent and apply
+only to the session being started or paired. Clients that enable the
+experiment need a service and engine that support it.
 
 The session, pairing, stop, and preparation methods use PolicyKit and may
 hold the D-Bus reply while user authorization or setup completes. The bundled

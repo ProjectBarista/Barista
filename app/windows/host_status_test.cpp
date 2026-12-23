@@ -13,6 +13,7 @@ int shutdowns = 0;
 bool offline = false;
 bool needsPairing = true;
 bool cleanShutdown = true;
+bool legacyGuest = false;
 QString lastState;
 int radioRequests = 0;
 QJsonObject lastSessionRequest;
@@ -55,6 +56,11 @@ QJsonObject GuestSession::mediaSession(quint32) { return {}; }
 GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
 {
     const QString method = request["method"].toString();
+    if (method == "StartSessionWithMediaOptions" || method == "PairWithMediaOptions")
+    {
+        if (legacyGuest) { error = "Unknown guest method"; return GuestReply::Rejected; }
+        lastSessionRequest = request;
+    }
     if (method == "Pair" || method == "Start") lastSessionRequest = request;
     if (method == "WriteNfc") lastWrite = request;
     if (method == "GetStatus")
@@ -103,12 +109,22 @@ int main(int argc, char** argv)
     for (const QJsonValue invalid : QJsonArray{0, 1, "true", "false", QJsonValue{}, QJsonArray{}, QJsonObject{}})
     {
         if (accepted("StartSessionWithOptions", {adapter, "real", "US", invalid}) ||
-            accepted("PairWithOptions", {adapter, "0123", "auto", "US", invalid})) return 1;
+            accepted("PairWithOptions", {adapter, "0123", "auto", "US", invalid}) ||
+            accepted("StartSessionWithMediaOptions", {adapter, "real", "US", invalid, true}) ||
+            accepted("StartSessionWithMediaOptions", {adapter, "real", "US", false, invalid}) ||
+            accepted("PairWithMediaOptions", {adapter, "0123", "auto", "US", invalid, true}) ||
+            accepted("PairWithMediaOptions", {adapter, "0123", "auto", "US", false, invalid})) return 1;
     }
     if (accepted("StartSessionWithOptions", {adapter, "real", "US"}) ||
         accepted("PairWithOptions", {adapter, "0123", "real", "US"}) ||
         accepted("StartSessionWithOptions", {adapter, "real", false, true}) ||
         accepted("PairWithOptions", {adapter, "0123", "real", "US", true, false}) ||
+        accepted("StartSessionWithMediaOptions", {adapter, "real", "JP", true}) ||
+        accepted("PairWithMediaOptions", {adapter, "0123", "real", "US", true}) ||
+        accepted("StartSessionWithMediaOptions", {adapter, "real", "JP", true, true, true}) ||
+        accepted("PairWithMediaOptions", {adapter, "0123", "real", "US", true, true, true}) ||
+        accepted("StartSessionWithMediaOptions", {adapter, "real", false, true, true}) ||
+        accepted("PairWithMediaOptions", {adapter, "0124", "real", "US", true, true}) ||
         accepted("StartSessionWithCountry", {adapter, "real", "US", true}) ||
         accepted("PairWithCountry", {adapter, "0123", "real", "US", true}) ||
         radioRequests || !lastSessionRequest.isEmpty()) return 1;
@@ -160,6 +176,29 @@ int main(int argc, char** argv)
         expected["periodicKeyframes"] = enabled;
         if (!accepted("PairWithOptions", {adapter, "0123", "real", "US", enabled}) ||
             lastSessionRequest != expected || !accepted("StopSession", {})) return 1;
+        for (bool experimentalTsf : {false, true})
+        {
+            expected = startRequest;
+            expected["method"] = "StartSessionWithMediaOptions";
+            expected["periodicKeyframes"] = enabled;
+            expected["experimentalTsf"] = experimentalTsf;
+            if (!accepted("StartSessionWithMediaOptions", {adapter, "auto", "JP", enabled, experimentalTsf}) ||
+                lastSessionRequest != expected || !accepted("StopSession", {})) return 1;
+            expected = pairRequest;
+            expected["method"] = "PairWithMediaOptions";
+            expected["periodicKeyframes"] = enabled;
+            expected["experimentalTsf"] = experimentalTsf;
+            if (!accepted("PairWithMediaOptions", {adapter, "0123", "real", "US", enabled, experimentalTsf}) ||
+                lastSessionRequest != expected || !accepted("StopSession", {})) return 1;
+        }
     }
+    // A guest without media options must fail explicitly, never start on its default clock.
+    legacyGuest = true;
+    lastSessionRequest = {};
+    const auto unsupported = backend.dispatch(owner, 0, "StartSessionWithMediaOptions", {adapter, "real", "JP", false, true});
+    if (unsupported["ok"].toBool() || !unsupported["error"].toString().contains("experimental TSF") ||
+        !lastSessionRequest.isEmpty()) return 1;
+    if (!accepted("StartSessionWithCountry", {adapter, "auto", "JP"}) ||
+        lastSessionRequest != startRequest || !accepted("StopSession", {})) return 1;
     return 0;
 }

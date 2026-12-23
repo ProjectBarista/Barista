@@ -46,7 +46,14 @@ class EngineLauncherTests(unittest.TestCase):
             result = subprocess.run(["/bin/sh", "./engine", *args], cwd=root, env={**env, **overrides},
                                     check=True, text=True, stdout=subprocess.PIPE)
             return dict(line.split("=", 1) for line in result.stdout.splitlines()
-                        if line.startswith(("DRCD_PERIODIC_IDR=", "DRCD_PAIR_")))
+                        if line.startswith(("DRCD_PERIODIC_IDR=", "DRCD_EXPERIMENTAL_TSF=", "DRCD_PAIR_")))
+
+    def test_launcher_preserves_the_service_clock_and_keyframe_options(self):
+        for value in ("0", "1"):
+            options = {"DRCD_EXPERIMENTAL_TSF": value, "DRCD_PERIODIC_IDR": "0"}
+            with self.subTest(value=value):
+                self.assertEqual(self.launch(**options), options)
+                self.assertEqual(self.launch(pair=True, driver="rtw89_8852bu", **options), options)
 
     def test_launcher_leaves_the_keyframe_policy_to_the_service(self):
         self.assertEqual(self.launch(), {})
@@ -218,6 +225,59 @@ class StartTests(unittest.TestCase):
                 ])
                 for invocation in service.method_calls:
                     self.assertIs(invocation.args[-1], enabled)
+
+    def test_media_options_preserve_both_independent_booleans(self):
+        for periodic in (False, True):
+            for tsf in (False, True):
+                with self.subTest(periodic=periodic, tsf=tsf):
+                    service = Mock()
+                    control = guest.GuestControl(service, "1-9")
+                    request = {"country": "JP", "periodicKeyframes": periodic, "experimentalTsf": tsf}
+                    with patch.object(control, "needs_pairing", return_value=False), patch.object(
+                            control, "adapter", return_value={"interface": "wlan1", "usbId": "2357:011e", "ap": True}):
+                        control.invoke("StartSessionWithMediaOptions", request)
+                        control.invoke("PairWithMediaOptions", {**request, "code": "3210"})
+                    self.assertEqual(service.method_calls, [
+                        call.StartSessionWithMediaOptions("wlan1", "real", "JP", periodic, tsf, timeout=135),
+                        call.PairWithMediaOptions("wlan1", "3210", "real", "JP", periodic, tsf, timeout=135),
+                    ])
+                    for invocation in service.method_calls:
+                        self.assertIs(invocation.args[-2], periodic)
+                        self.assertIs(invocation.args[-1], tsf)
+
+    def test_media_options_require_both_booleans_before_radio_or_service_access(self):
+        service = Mock()
+        control = guest.GuestControl(service, "1-9")
+        options = {"periodicKeyframes": False, "experimentalTsf": True, "code": "0123"}
+        with patch.object(control, "adapter") as adapter, patch.object(control, "needs_pairing") as needs_pairing:
+            for method in ("StartSessionWithMediaOptions", "PairWithMediaOptions"):
+                for key in ("periodicKeyframes", "experimentalTsf"):
+                    with self.subTest(method=method, missing=key), self.assertRaisesRegex(ValueError, key):
+                        control.invoke(method, {k: v for k, v in options.items() if k != key})
+                    for value in (0, 1, "true", "false", None, [], {}):
+                        with self.subTest(method=method, key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                            control.invoke(method, {**options, key: value})
+            for method in ("Start", "Pair"):
+                with self.assertRaisesRegex(ValueError, "experimentalTsf"):
+                    control.invoke(method, options)
+            adapter.assert_not_called()
+            needs_pairing.assert_not_called()
+        self.assertEqual(service.method_calls, [])
+
+    def test_media_options_keep_pairing_and_usb_identity_checks(self):
+        service = Mock()
+        control = guest.GuestControl(service, "1-9")
+        options = {"periodicKeyframes": False, "experimentalTsf": True}
+        with patch.object(control, "adapter") as adapter, patch.object(control, "needs_pairing", return_value=True):
+            with self.assertRaisesRegex(ValueError, "Open GamePads"):
+                control.invoke("StartSessionWithMediaOptions", options)
+            with self.assertRaisesRegex(ValueError, "pairing symbols"):
+                control.invoke("PairWithMediaOptions", options)
+            adapter.assert_not_called()
+        with patch.object(control, "adapter", return_value={"interface": "wlan0", "usbId": "2357:011e", "ap": True}):
+            with self.assertRaisesRegex(ValueError, "identity changed"):
+                control.invoke("PairWithMediaOptions", {**options, "code": "0123", "usbId": "1234:abcd"})
+        self.assertEqual(service.method_calls, [])
 
     def test_invalid_keyframe_policy_is_rejected_before_accessing_radio_or_service(self):
         service = Mock()

@@ -96,17 +96,24 @@ class GuestControl:
         if method == "SavedGamePads":
             return [{"mac": str(p["mac"]), "name": str(p["name"])}
                     for p in self.service.SavedGamePads(timeout=15)]
-        if method in ("Pair", "Start"):
+        if method in ("Pair", "Start", "PairWithMediaOptions", "StartSessionWithMediaOptions"):
+            pairing = method in ("Pair", "PairWithMediaOptions")
+            media_options = method.endswith("WithMediaOptions")
             country = request.get("country", "")
             if not isinstance(country, str) or not re.fullmatch(r"(?:[A-Z]{2})?", country):
                 raise ValueError("Invalid two-letter regulatory country")
             code = request.get("code", "")
-            if method == "Pair" and (not isinstance(code, str) or not re.fullmatch(r"[0-3]{4}", code)):
+            if pairing and (not isinstance(code, str) or not re.fullmatch(r"[0-3]{4}", code)):
                 raise ValueError("Enter four pairing symbols")
             periodic = request.get("periodicKeyframes")
-            if "periodicKeyframes" in request and type(periodic) is not bool:
+            experimental_tsf = request.get("experimentalTsf")
+            if (media_options or "periodicKeyframes" in request) and type(periodic) is not bool:
                 raise ValueError("periodicKeyframes must be a boolean")
-            if method == "Start" and self.needs_pairing():
+            if media_options and type(experimental_tsf) is not bool:
+                raise ValueError("experimentalTsf must be a boolean")
+            if not media_options and "experimentalTsf" in request:
+                raise ValueError("experimentalTsf requires a media options request")
+            if not pairing and self.needs_pairing():
                 raise ValueError("Open GamePads → Add GamePad to pair this installation first.")
             radio = self.adapter()
             if not radio or not radio["ap"]:
@@ -116,11 +123,15 @@ class GuestControl:
             iface = radio["interface"]
             if request.get("interface", iface) not in ("", iface):
                 raise ValueError("The requested interface does not belong to the selected adapter")
-            if method == "Pair":
-                if periodic is None:
+            if pairing:
+                if media_options:
+                    self.service.PairWithMediaOptions(iface, code, "real", country, periodic, experimental_tsf, timeout=135)
+                elif periodic is None:
                     self.service.PairWithCountry(iface, code, "real", country, timeout=135)
                 else:
                     self.service.PairWithOptions(iface, code, "real", country, periodic, timeout=135)
+            elif media_options:
+                self.service.StartSessionWithMediaOptions(iface, "real", country, periodic, experimental_tsf, timeout=135)
             elif periodic is not None:
                 self.service.StartSessionWithOptions(iface, "real", country, periodic, timeout=135)
             else:
