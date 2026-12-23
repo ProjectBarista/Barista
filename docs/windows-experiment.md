@@ -4,15 +4,19 @@ The native Qt frontend controls the Linux radio backend through the installed Wi
 
 ## USB Wi-Fi coverage
 
-All compatible adapters now use the same [video setting](user-guide.md#gamepad-video)
-as native Linux. The default skips scheduled keyframes and still honors
-GamePad recovery requests immediately. The Windows service passes the
-preference to the guest when starting or pairing. Update the frontend,
-service and guest together to use the new option.
+Windows and Linux use the same [GamePad video settings](user-guide.md#gamepad-video).
+Both **Periodic keyframes** and **Experimental TSF** default to off.
+The Windows service passes these independent preferences to the guest
+when starting or pairing. Update the frontend, service and guest together
+to use experimental TSF. The installed service still requires a USB radio.
 
-In the [physical comparison](gamepad-recovery-experiment.md), this reduced
-missing picture intervals on the TP-Link Nano. Occasional tears remained
-under higher load. Results for other adapters need physical verification.
+With periodic keyframes off, Barista honors GamePad recovery requests
+immediately and skips scheduled refreshes.
+
+In the [physical comparison](gamepad-recovery-experiment.md), disabling
+periodic keyframes reduced missing picture intervals on the TP-Link Nano.
+Occasional tears remained under higher load. Results for other adapters
+need physical verification.
 
 The TP-Link Nano AC600 (`2357:011e`, RTL8821AU) has paired, reconnected and
 streamed to a physical GamePad on Windows. The Ubuntu guest also includes

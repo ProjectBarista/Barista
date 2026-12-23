@@ -1782,8 +1782,9 @@ Keep the same adapter, channel, distance, keyframe setting and source for
 each run. Use the [Linux build instructions](../COMPILING.md) with
 `-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON` for both builds. Use separate
 build directories and set `-DBARISTA_PORTABLE_TSF_TRIAL=OFF` for the control,
-then `-DBARISTA_PORTABLE_TSF_TRIAL=ON` for the trial. The trial is enabled
-by default on this test branch and includes the least-delay estimator.
+then `-DBARISTA_PORTABLE_TSF_TRIAL=ON` for the trial. The phase search is
+disabled by default. Enable **Experimental TSF** in both runs. A build
+with the phase trial enabled includes the least-delay estimator.
 Verify which engine the service actually launched. The trial log must say
 `Monitor phase trial: armed`. Direct AP clock, sysfs and transport-relative
 sources do not run this search.
@@ -1872,7 +1873,8 @@ actual beacon time. The AP-enabled event is not a timestamp for counter zero.
 
 ### Two independent tests
 
-1. **Binary driver clock, one radio.** When a driver exports AP time as a
+1. **Binary driver clock, one radio.** Turn on **Experimental TSF** for
+   automatic file validation. When a driver exports AP time as a
    native-endian 64-bit microsecond value in the existing device or interface
    TSF file, the engine now checks its size and progression. An explicit
    `DRCD_TSF_FILE` on the standalone engine must validate or startup fails.
@@ -1941,13 +1943,22 @@ Neither alternative is currently used to set media time.
 
 ## Single-radio rtw89 AP clock
 
-Experimental as of 2026-12-22. AX and BE hardware tests are pending. This tests
-whether using the beaconing AP's clock restores audio and video on an
+AX and BE hardware tests are pending. This experiment checks whether
+using the beaconing AP's clock restores audio and video on an
 adapter whose RX timer has a different origin. One adapter hosts the AP
 and its existing monitor interface. No second adapter or driver patch is
 required for this experiment.
 
 ### Automatic selection
+
+Turn on **Settings → General → GamePad video → Experimental TSF** and
+reconnect. With the option off, the original `rtw89_8852be` driver keeps
+its fixed port-0 AP clock, and other drivers keep their existing TSF file
+or monitor path. The new setting is independent of periodic keyframes.
+A standalone engine can opt in with `DRCD_EXPERIMENTAL_TSF=1`.
+
+With the option on, look for `Media clock: experimental TSF enabled` in
+the Linux support log. The engine selects the source in this order.
 
 1. Try the validated binary AP TSF file on any driver.
 2. For recognized rtw89 drivers, try the active AP port through debugfs.
@@ -1990,8 +2001,9 @@ AP session if that happens. The standalone profiling override
 Use separate Release builds with `-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON`
 and `-DBARISTA_PORTABLE_TSF_TRIAL=OFF`. Leave `BARISTA_BEACON_TSF_INTERFACE`
 empty and the standalone overrides unset. Set `-DBARISTA_TEST_RX_TSF=ON`
-for the control and `OFF` for the trial. Use the same channel, distance,
-media, encoder and keyframe policy in both runs.
+for the control and `OFF` for the trial. Enable **Experimental TSF** for
+both connections. Use the same channel, distance, media, encoder and
+keyframe policy in both runs.
 
 - Verify the installed engine hash and the active source in the support log.
   Look for `validated AP register TSF`, the driver, MAC, port and spread.
@@ -2105,6 +2117,15 @@ Windows kept the PCIe RTL8852BE as its default internet route. The installed
 service resolves USB devices only, and WSL exposed only `lo` and `eth0`.
 An AX register comparison needs Linux to own the physical RTL8852BE with
 rtw89 debugfs available. The RTL8922AE BE playback issue remains open.
+
+### Desktop option
+
+The physical run above used the automatic engine before the checkbox
+was added. In `6ea8c7b`, the default-off checkbox selects this strategy
+for pairing and reconnecting. The integrated Release suites passed 82/82
+on Linux and 44/44 on Windows. These cover the UI and session calls,
+worker environment, clock selection and transport restarts. The UI path
+has not had a separate physical playback test.
 
 The original guest stayed in place. The selection script restored the
 original recipe and removed the temporary installed overlay. The baseline

@@ -42,6 +42,13 @@ enable **Periodic keyframes**. Barista will also send a full picture after
 the setting for the next connection, including a new pairing. Reconnect
 to apply a change to an existing session.
 
+If controls and touch work but the GamePad has no picture or sound, try
+**Experimental TSF** in the same panel. This setting changes how Barista
+chooses the Wi-Fi clock for audio and video. It defaults to off and is
+independent of periodic keyframes. Disconnect and reconnect the saved
+GamePad to try it. You do not need to pair again or add another adapter.
+If playback gets worse, turn it off and reconnect.
+
 ## Terminal commands
 
 Use `barista` with an action to control the installed Linux service without
