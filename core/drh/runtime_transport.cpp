@@ -4,6 +4,7 @@
 #include "monitor_tsf_clock.h"
 #include "monitor_tsf_estimator.h"
 #include "monitor_tsf_sample.h"
+#include "monitor_phase_trial.h"
 
 #include <array>
 #include <algorithm>
@@ -583,6 +584,22 @@ public:
 				m_config.interface_name / "device/driver", driver_error);
 		const bool automatic_ap_clock = !ap_clock && !driver_error &&
 			clock_driver.filename() == "rtw89_8852be";
+#ifdef BARISTA_TEST_RX_TSF
+		// Exercise the same RX path on known-good adapters in both A/B builds.
+		// Leave loopback fixtures and explicitly selected clock sources alone.
+		if (!m_config.interface_name.empty() && !ap_clock && !std::getenv("DRCD_TSF_FILE"))
+		{
+			open_tsf_monitor();
+			if (m_tsf_monitor_fd < 0)
+			{
+				error = "RX TSF test requires a monitor interface";
+				close_sockets();
+				return false;
+			}
+			queue_status("Media clock: forced RX TSF test; direct clocks bypassed");
+		}
+		else
+#endif
 		if (automatic_ap_clock || (ap_clock && std::string_view(ap_clock) == "1"))
 		{
 			if (!open_ap_tsf_clock(error))
@@ -816,8 +833,15 @@ public:
 		// Publish/read the hardware value and its host time as one sample.
 		// Independent atomics can combine values from two different packets.
 		std::lock_guard clock_lock(m_clock_mutex);
-		if (const auto tsf = m_monitor_clock.Timestamp(SteadyMicroseconds()))
+		const auto nowUs = SteadyMicroseconds();
+		if (const auto tsf = m_monitor_clock.Timestamp(nowUs))
+		{
+#ifdef BARISTA_PORTABLE_TSF_TRIAL
+			return m_phase_trial.Timestamp(*tsf, nowUs);
+#else
 			return *tsf;
+#endif
+		}
 		using namespace std::chrono;
 		return static_cast<uint32_t>(duration_cast<microseconds>(steady_clock::now() - m_clock_origin).count());
 	}
@@ -920,6 +944,13 @@ private:
 				m_input_seen.store(false);
 				m_uvc_uac_reply_seen.store(false);
 				m_waiting_for_streaming.store(true);
+#ifdef BARISTA_PORTABLE_TSF_TRIAL
+				{
+					std::lock_guard clock_lock(m_clock_mutex);
+					m_phase_trial = {};
+					m_monitor_clock = {};
+				}
+#endif
 				auto& uvc = m_command_transactions[1];
 				uvc.stage = CommandStage::Idle;
 				uvc.next_due = now;
@@ -1550,6 +1581,20 @@ private:
 		const InputSnapshot current = DecodeInput(packet);
 		const auto now = std::chrono::steady_clock::now();
 		m_waiting_for_streaming.store(current.waiting_for_streaming);
+#ifdef BARISTA_PORTABLE_TSF_TRIAL
+		if (m_session_ready_announced && m_tsf_monitor_fd >= 0 && !m_link_reset_requested.load())
+		{
+			std::optional<std::string> report;
+			{
+				std::lock_guard clock_lock(m_clock_mutex);
+				const auto nowUs = SteadyMicroseconds();
+				report = m_phase_trial.Observe({nowUs, m_monitor_clock.SampleAgeUs(nowUs),
+					m_video_packets_sent.load(), m_video_resync_requests.load(), current.waiting_for_streaming});
+			}
+			if (report)
+				queue_status("Monitor phase trial: " + *report);
+		}
+#endif
 		m_battery_charge.store(current.battery_charge);
 		m_battery_charge_valid.store(true);
 		if (!m_waiting_stream_state_valid ||
@@ -1694,6 +1739,9 @@ private:
 			m_config.tsf_monitor_interface + "; kernel RX timestamps remove socket queue delay");
 #ifdef BARISTA_EXPERIMENTAL_MONITOR_CLOCK
 		queue_status("Media clock experiment: least-delay monitor estimator; window=1000ms buckets=100ms downward_slew=1000ppm jump_limit=10000us");
+#ifdef BARISTA_PORTABLE_TSF_TRIAL
+		queue_status("Monitor phase trial: armed; RX offset to AP unverified; startup only, range +/-12000us");
+#endif
 #else
 		queue_status("Media clock: latest monitor sample (baseline)");
 #endif
@@ -1776,6 +1824,9 @@ private:
 		m_ap_clock.reset();
 		std::lock_guard clock_lock(m_clock_mutex);
 		m_monitor_clock = {};
+#ifdef BARISTA_PORTABLE_TSF_TRIAL
+		m_phase_trial = {};
+#endif
 	}
 
 	RuntimeTransportConfig m_config;
@@ -1790,6 +1841,9 @@ private:
 	int m_tsf_monitor_fd = -1;
 	std::unique_ptr<ApTsfClock> m_ap_clock;
 	mutable std::mutex m_clock_mutex;
+#ifdef BARISTA_PORTABLE_TSF_TRIAL
+	mutable MonitorPhaseTrial m_phase_trial;
+#endif
 #ifdef BARISTA_EXPERIMENTAL_MONITOR_CLOCK
 	MonitorTsfEstimator m_monitor_clock;
 #else

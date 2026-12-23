@@ -1764,3 +1764,86 @@ when this variable is absent. Startup, source transitions, requested
 recovery and format-only slots are unchanged. The comparison above
 remains specific to one Nano and GamePad. Adapter coverage beyond it is
 based on shared code and automated tests.
+
+## Portable monitor phase experiment
+
+Status on 2026-12-22 is experimental. Physical playback is unverified.
+
+The format scheduler measures changes in timing. A constant difference between
+the RX counter and the AP beacon clock cancels out. The existing monitor
+estimator can remove variable receive delay while retaining that difference.
+The hypothesis is that moving all media timestamps together by a few
+milliseconds may let some GamePads accept the stream. Other causes of high
+resync rates include radio loss, queuing and decoder problems.
+
+### Single-radio test
+
+Keep the same adapter, channel, distance, keyframe setting and source for
+each run. Use the [Linux build instructions](../COMPILING.md) with
+`-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON` for both builds. Use separate
+build directories and set `-DBARISTA_PORTABLE_TSF_TRIAL=OFF` for the control,
+then `-DBARISTA_PORTABLE_TSF_TRIAL=ON` for the trial. The trial is enabled
+by default on this test branch and includes the least-delay estimator.
+Verify which engine the service actually launched. The trial log must say
+`Monitor phase trial: armed`. Direct AP clock, sysfs and transport-relative
+sources do not run this search.
+
+For a comparison on a known-good adapter that normally uses a direct AP
+clock, set `-DBARISTA_TEST_RX_TSF=ON` in **both** builds. This bypasses
+automatic direct clock selection and requires a monitor interface. Leave
+explicit engine clock overrides unset. Check for `forced RX TSF test` and
+fresh monitor samples before interpreting results. The default is OFF.
+
+1. Connect and leave the idle screen running for 45 seconds. Record when the
+   logo first appears, any visible interruptions and the final status.
+2. Check sound separately with a known audible source. Format messages also
+   increment the audio packet counter, so that count cannot confirm sound.
+3. Export support logs for both runs. Compare `Monitor phase trial`, monitor
+   sample age, clock steps, send errors, streaming state and resync rate.
+   Repeat a successful result after disconnecting and reconnecting. Restore
+   the original engine after testing if playback worsens.
+
+### Decision rules
+
+Only sessions reporting fresh monitor time and ongoing video are eligible.
+After startup, two consecutive windows (three seconds, then two) must each
+show at least 60% waiting input reports and at least 15 resync requests per
+second at the nominal window length. Otherwise the trial stays at zero for
+the connection. It never initiates a search in response to later congestion.
+
+The trial tests -3, +3, -6, +6, -9, +9, -12 and +12 ms relative to the
+monitor estimate. Positive offsets advance the timestamps. Each change
+ramps over 750 ms and settles for 250 ms before scoring. All live audio and
+video use the same adjusted clock. Format/video timestamp equality, packet
+pacing, keyframe policy and the system and radio clocks are unchanged.
+Intentional changes may appear in the scheduler's clock-step counters.
+
+Two consecutive two-second windows with at least 95% active input reports
+and at most ten requests per window retain a candidate until disconnect.
+Ambiguous feedback, sparse traffic, an input or monitor gap over 250 ms,
+or exhausting the search returns to zero. No offset is saved. The
+thresholds are trial settings. A positive result is evidence about playback,
+not a measurement of absolute TSF. This cannot discover arbitrary clock
+origins or restore a missing timestamp source.
+
+### Optional independent observation
+
+For a baseline measurement use the control build with a second radio on
+the same host, already in monitor mode and tuned to the Barista channel.
+Replace the two example interface names as appropriate.
+
+```sh
+sudo python3 -I scripts/observe-ap-clock.py wlan0 mon1 --seconds 8
+```
+
+The [observer](../scripts/observe-ap-clock.py) matches the AP's BSSID and
+uses timestamps in beacon bodies to estimate AP time at host format TX.
+It reads neither credentials nor register files and stores no packet trace.
+Compare the estimated median age with the 1,250 µs nominal send age.
+Observer buffering biases the estimate low. A narrow spread measures
+stability only. This does not measure arrival time at the GamePad.
+Do not combine multiple trial offsets into a single reference measurement.
+
+Offline coverage includes monotonic publication through wrap, biased clocks,
+delayed requests, transient recovery, large offsets, feedback loss, noisy
+beacons and rejection of a monitor sharing the AP's radio.

@@ -327,6 +327,11 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   See the December 11 measurements and the opt-in serial counters in
   [the Windows guide](windows-experiment.md#investigating-a-guest-freeze).
 
+- [ ] **Portable monitor phase experiment, physical results pending.**
+  Check whether a small, constant RX clock offset explains failed startup on
+  adapters with stable monitor samples. Compare identical builds with the
+  trial disabled and enabled. See [test instructions and limits](gamepad-recovery-experiment.md#portable-monitor-phase-experiment).
+
 Further candidates need a concrete hypothesis before becoming trials:
 
 - Content-dependent transition load: colored fades and sliding graphics,
