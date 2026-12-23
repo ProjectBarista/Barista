@@ -337,10 +337,17 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   Verify the binary TSF exporter separately where one exists. Record reference
   stability and actual playback for each run. See [the large offset experiment](gamepad-recovery-experiment.md#large-ap-clock-offsets).
 
+- [x] **Automatic radiotap fallback on the Windows Nano — accepted locally.**
+  The physical GamePad displayed smooth motion and played both notes with
+  the experimental Release engine. Over 59.993 seconds the guest sent 3,595
+  pictures, with three recovery requests, zero send errors and no clock
+  steps of at least 1 ms. A fresh guest selected RX again, but repeat
+  playback was inconclusive. The original guest was restored.
+  See [the December 22 Nano trial](gamepad-recovery-experiment.md#december-22-2026--automatic-radiotap-fallback-on-the-windows-nano).
+
 - [ ] **Compare single-radio AX and BE clocks, physical results pending.**
   Compare automatic register selection with forced RX on the RTL8922AE and
   RTL8852BE. Record the selected port, AP minus RX estimate, video and sound.
-  Verify startup fallback separately on a driver without register access.
   See [the single-radio procedure](gamepad-recovery-experiment.md#single-radio-rtw89-ap-clock).
 
 Further candidates need a concrete hypothesis before becoming trials:

@@ -1941,7 +1941,7 @@ Neither alternative is currently used to set media time.
 
 ## Single-radio rtw89 AP clock
 
-Experimental as of 2026-12-22. Physical results are pending. This tests
+Experimental as of 2026-12-22. AX and BE hardware tests are pending. This tests
 whether using the beaconing AP's clock restores audio and video on an
 adapter whose RX timer has a different origin. One adapter hosts the AP
 and its existing monitor interface. No second adapter or driver patch is
@@ -2009,5 +2009,107 @@ media, encoder and keyframe policy in both runs.
 Offline tests cover driver selection, ambiguous ports, changed selectors,
 wire rollover, clock loss and delayed reads. A Windows simulation of the
 transport with mocked Linux I/O bridged a 600-second offset during a
-1.15-second read stall for both layouts. Real Linux driver timing and
-GamePad playback remain unverified.
+1.15-second read stall for both layouts. Register timing and playback on
+rtw89 hardware remain unverified. The following trial covers RX fallback.
+
+## December 22, 2026 — Automatic radiotap fallback on the Windows Nano
+
+**Physical test on the TP-Link Nano AC600.** The installed Windows
+0.2.109 service ran the experimental Linux engine from `01eb712` on the saved US
+GamePad profile. USB/IP forwarded the single disconnected `2357:011e`
+radio to the WHPX guest on channel 149. The test used the existing QP28
+launcher, requested-only keyframes and the desktop SDK from the previous
+moving-bar trial. No pairing or encoder changes were made.
+
+### Build and deployment
+
+Ubuntu 24.04 under WSL built the full Release tree with Ninja, prefix
+`/usr`, libbarista `14084f95`, and the pinned hostapd source. The monitor
+estimator was ON, forced RX and the portable phase search were OFF, and
+the beacon interface was empty. All 11 focused tests passed, including
+the seven clock tests. All 78 Release CTest tests passed separately.
+
+Before staging, the installed guest, its environment, provisioning seed,
+recipe and extracted ELF were copied and SHA-256 checked. The candidate
+used the installed seed's Debian package with only the engine replaced
+and a temporary read-only diagnostic extension in the guest. The extension
+forwarded clock and AP status lines from the current support log and
+checked the running executable against the engine file. Offline update,
+cold boot, firmware and disk checks passed without a pairing disk.
+WHPX logged an interrupt injection warning during the offline boots.
+The installed candidate disk and running guest both matched the build.
+
+| SHA-256 | Object |
+| --- | --- |
+| `a4795a1990b59a468319f10f7bc6070560e717153189e3b6b793d9823b79c0fc` | Original 0.2.109 engine |
+| `735b70b9b17e3e0359f4a674ad42f7b9724ce8b8fc96a068316996cbcbf3e9de` | Experimental Release engine |
+| `991344c0fc92ec3dd308c194c61458bac736046269a6c9689d5e4a78b5e9d3d3` | Original guest overlay |
+| `fbee7a645f92ead0640f48b01f3c352b8b679cce15b1e4b3bad0fd392c4657c9` | Temporary guest overlay |
+
+### Physical playback
+
+The first session logged `driver=rtw88_8821au has no supported AP register
+reader, trying radiotap RX`, then `using radiotap RX TSF` and the least-delay
+estimator on `drcdtsf`. The SDK received physical button and touch input.
+The initial A/V probe failed after about 18 seconds when it treated a
+temporary SDK busy return on audio as fatal. It had also skipped busy
+video submissions. The pad stayed connected. A bounded retry in the test
+client alone allowed the moving bar and repeating two-note 48 kHz stereo
+signal to run for 75 seconds. The user reported “Smooth bar and clear
+repeating notes.”
+
+The first session reported a connection 34 seconds after the first AP-ready
+message. The first active transport sample followed six seconds later.
+These are host observations. The time from power-on to a visible picture
+was not measured. The engine acquired RX time again during the automatic
+discovery cycles before connecting.
+
+The table uses consecutive five-second guest reports. Each row excludes
+the first sample as a baseline. The motion row also omits windows that
+could include a source change. Durations sum the reported intervals.
+Requests are differences in the cumulative raw GamePad counter.
+
+| Window | Seconds | Pictures sent | Pictures/s | Requests | Largest clock step |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First session, all sources | 125.008 | 7,484 | 59.868 | 15 | 821 µs |
+| First session, corrected motion probe | 59.993 | 3,595 | 59.923 | 3 | 821 µs |
+
+The motion window had 0.050 requests/s and one format-only slot. The
+whole comparison had 0.120 requests/s. Each transport report showed
+active streaming. There were no UDP send errors, command timeouts, local
+frame drops, blocked formats, skipped ticks, over-budget encodes or clock
+steps of at least 1 ms. One frame start and one final send were at least
+1 ms late. The longest encode took 7.519 ms. The last estimator report
+showed 24,194 accepted and three rejected samples. During the 125-second
+window, reported RX sample ages ranged from 22 to 5,376 µs with a median
+of 2,603 µs. Every estimator report in that window showed tracking.
+The SDK reported zero replaced pictures or dropped PCM frames in the
+corrected run. Socket counts alone cannot establish playback quality.
+
+**Fresh guest repeat, inconclusive.** After a clean stop and USB release,
+the service started a fresh guest. Its engine selected radiotap RX again.
+The service stayed in discovery for 267 seconds from the first AP-ready
+event until stop. It never reported a connected pad in that session.
+The pad's power state was unconfirmed. This run supplies no second
+playback result and cannot establish a reconnect regression.
+
+### Scope and rollback
+
+This establishes physical playback on a working rtw88 USB adapter with
+automatic same-radio RX selection. No independent AP reference was
+available, so `ap_minus_rx_us` was unavailable. A stable RX estimate
+does not establish its absolute offset. Neither the register reader nor a
+live handoff from registers to aligned RX was exercised.
+
+Windows kept the PCIe RTL8852BE as its default internet route. The installed
+service resolves USB devices only, and WSL exposed only `lo` and `eth0`.
+An AX register comparison needs Linux to own the physical RTL8852BE with
+rtw89 debugfs available. The RTL8922AE BE playback issue remains open.
+
+The original guest stayed in place. The selection script restored the
+original recipe and removed the temporary installed overlay. The baseline
+engine, guest, environment and recipe hashes were verified after rollback.
+Local evidence is under `build-tsf-trial/` in this worktree. It includes
+`backup/sha256.json`, `candidate/verified.json`, the CTest logs, `lease.py`,
+`pass1.log`, `av1.log`, `av-retry.py`, `av1retry.log`, `pass2.log` and
+`analyze.py`. No pairing disk or raw input data was collected.
