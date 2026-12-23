@@ -14,6 +14,7 @@
 #include "api/types.h"
 #include <barista/barista.hpp>
 #include "iwd_handoff.h"
+#include "session_media_options.h"
 #include "uinput_output.h"
 
 class Service : public QObject, protected QDBusContext {
@@ -33,10 +34,14 @@ public slots:
     void StartSessionWithCountry(const QString& interface, const QString& mode, const QString& regulatoryCountry);
     void StartSessionWithOptions(const QString& interface, const QString& mode, const QString& regulatoryCountry,
         bool periodicKeyframes);
+    void StartSessionWithMediaOptions(const QString& interface, const QString& mode, const QString& regulatoryCountry,
+        bool periodicKeyframes, bool experimentalTsf);
     void Pair(const QString& interface, const QString& code, const QString& mode);
     void PairWithCountry(const QString& interface, const QString& code, const QString& mode, const QString& regulatoryCountry);
     void PairWithOptions(const QString& interface, const QString& code, const QString& mode,
         const QString& regulatoryCountry, bool periodicKeyframes);
+    void PairWithMediaOptions(const QString& interface, const QString& code, const QString& mode,
+        const QString& regulatoryCountry, bool periodicKeyframes, bool experimentalTsf);
     void StopSession();
     void PrepareSystem();
     void SubmitDesktopInput(const QByteArray& report);
@@ -53,8 +58,10 @@ private:
     void Authorize(std::function<QString(uint, const QString&)> operation);
     void Prepare(bool controller, const QString& caller, Completion done);
     void RunSetup(const QString& program, const QStringList& args, Completion done);
+    void RequestSession(const QString& interface, const QString& mode, const QString& code,
+        const QString& regulatoryCountry, barista::SessionMediaOptions media);
     QString Start(const QString& interface, barista::api::SessionMode mode, const QString& code,
-        const QString& regulatoryCountry, bool periodicKeyframes, uint uid, const QString& caller);
+        const QString& regulatoryCountry, barista::SessionMediaOptions media, uint uid, const QString& caller);
     barista::api::SessionStatus Status(bool ownedByCaller) const;
     void Poll();
     void ParseStatus();

@@ -182,17 +182,12 @@ void ControlClient::Retry() { m_nextRetry = 0; Refresh(); }
 void ControlClient::Prepare() { Call("PrepareSystem"); }
 void ControlClient::Start(const barista::api::StartSessionRequest& request)
 {
-    const auto call = barista::MakeSessionCall(QString::fromStdString(request.interfaceName),
-        QString::fromLatin1(barista::api::SessionModeName(request.mode)),
-        QString::fromStdString(request.regulatoryCountry), request.periodicKeyframes);
+    const auto call = barista::MakeSessionCall(request);
     Call(call.method, call.arguments);
 }
 void ControlClient::Pair(const barista::api::PairRequest& request)
 {
-    const auto call = barista::MakeSessionCall(QString::fromStdString(request.interfaceName),
-        QString::fromLatin1(barista::api::SessionModeName(request.mode)),
-        QString::fromStdString(request.regulatoryCountry), request.periodicKeyframes,
-        QString::fromStdString(barista::api::PairCodeName(request.code)));
+    const auto call = barista::MakeSessionCall(request, QString::fromStdString(barista::api::PairCodeName(request.code)));
     Call(call.method, call.arguments);
 }
 void ControlClient::RenameGamePad(const barista::api::RenameGamePadRequest& request)

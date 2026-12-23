@@ -107,8 +107,9 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     static const QRegularExpression sidFormat("^S-1-[0-9]+(?:-[0-9]+)+$");
     if (!sidFormat.match(sid).hasMatch()) return Fail("Could not verify the Windows account.");
     const QDir runtime(QCoreApplication::applicationDirPath() + "/../runtime");
-    const bool pair = method == "PairWithCountry" || method == "PairWithOptions";
-    const bool start = method == "StartSessionWithCountry" || method == "StartSessionWithOptions";
+    const bool pair = method == "PairWithCountry" || method == "PairWithOptions" || method == "PairWithMediaOptions";
+    const bool start = method == "StartSessionWithCountry" || method == "StartSessionWithOptions" ||
+        method == "StartSessionWithMediaOptions";
     const bool scanNfc = method == "ScanNfc" && args.size() == 1 && args.first().isDouble();
     const bool writeNfc = method == "WriteNfc" && args.size() == 4 && args[0].isString() &&
         args[1].isDouble() && args[2].isString() && args[3].isString();
@@ -231,10 +232,13 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     }
     if (!pair && !start) return Fail("Unknown Windows backend method.");
     if (m_guest.running()) return Fail("Stop the current GamePad session before starting another.");
-    const bool withOptions = method.endsWith("WithOptions");
+    const bool withMediaOptions = method.endsWith("WithMediaOptions");
+    const bool withKeyframes = withMediaOptions || method.endsWith("WithOptions");
     const int countryIndex = pair ? 3 : 2;
-    if (args.size() != countryIndex + (withOptions ? 2 : 1) || !args.at(countryIndex).isString() ||
-        (withOptions && !args.last().isBool()))
+    const int expectedSize = countryIndex + 1 + int(withKeyframes) + int(withMediaOptions);
+    if (args.size() != expectedSize || !args.at(countryIndex).isString() ||
+        (withKeyframes && !args.at(countryIndex + 1).isBool()) ||
+        (withMediaOptions && !args.at(countryIndex + 2).isBool()))
         return Fail("Invalid session arguments.");
     const QUuid id(args.at(0).toString());
     const auto mode = args.at(countryIndex - 1).toString();
@@ -271,8 +275,20 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     if (pair) RecordPairingState(profile, false);
     QJsonObject request{{"method",pair ? "Pair" : "Start"},{"country",country},{"usbId",radio->usbId}};
     if (pair) request["code"] = args.at(1);
-    if (withOptions) request["periodicKeyframes"] = args.last();
-    if (m_guest.call(request, value, error) != GuestReply::Ok) { close(); return Fail(error); }
+    if (withKeyframes) request["periodicKeyframes"] = args.at(countryIndex + 1);
+    if (withMediaOptions)
+    {
+        // Older guests ignore unknown fields on Start and Pair. Require explicit support.
+        request["method"] = method;
+        request["experimentalTsf"] = args.at(countryIndex + 2);
+    }
+    if (m_guest.call(request, value, error) != GuestReply::Ok)
+    {
+        close();
+        if (withMediaOptions && error == "Unknown guest method")
+            return Fail("Update the Linux backend or turn off experimental TSF in Settings.");
+        return Fail(error);
+    }
     m_sessionId = QUuid::createUuid().toString(QUuid::Id128);
     return Ok(QJsonObject{{"windowsSessionId", m_sessionId}});
 }

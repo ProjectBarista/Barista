@@ -1,4 +1,5 @@
 #include "window.h"
+#include "../session_call.h"
 #include "amiibo_catalog.h"
 #include "api/diagnostics.h"
 #include "desktop_streamer.h"
@@ -249,8 +250,32 @@ int main(int argc, char** argv)
             periodicKeyframes->text() == "Periodic keyframes", "General offers periodic keyframes, off by default");
         Check(periodicKeyframes->accessibleDescription().contains("next time you connect"),
             "keyframe preference explains when it takes effect");
+        auto* experimentalTsf = settingsTabs->widget(0)->findChild<QCheckBox*>("experimentalTsfCheck");
+        Check(experimentalTsf && experimentalTsf->isVisible() && !experimentalTsf->isChecked() &&
+            experimentalTsf->text() == "Experimental TSF", "experimental TSF is off by default");
+        Check(experimentalTsf->accessibleDescription().contains("next time you connect"),
+            "experimental TSF explains when it takes effect");
+        experimentalTsf->click();
+        Check(experimentalTsf->isChecked() && !periodicKeyframes->isChecked(),"TSF leaves keyframes independent");
         periodicKeyframes->click();
-        Check(periodicKeyframes->isChecked(),"periodic keyframes can be enabled");
+        Check(periodicKeyframes->isChecked() && experimentalTsf->isChecked(),"both video settings can be enabled");
+        for (const bool periodic : {false,true}) {
+            barista::api::StartSessionRequest request{"wlan0",barista::api::SessionMode::Real,"US",periodic};
+            const auto startCall = barista::MakeSessionCall(request);
+            const auto pairCall = barista::MakeSessionCall(request,"0123");
+            Check(startCall.method == (periodic ? "StartSessionWithOptions" : "StartSessionWithCountry") &&
+                pairCall.method == (periodic ? "PairWithOptions" : "PairWithCountry"),
+                "TSF off keeps the original service methods");
+            request.experimentalTsf = true;
+            const auto tsfStart = barista::MakeSessionCall(request);
+            const auto tsfPair = barista::MakeSessionCall(request,"0123");
+            Check(tsfStart.method == "StartSessionWithMediaOptions" && barista::IsSessionStart(tsfStart.method) &&
+                tsfStart.arguments == QVariantList{"wlan0","real","US",periodic,true},
+                "start forwards both media flags through the session lease");
+            Check(tsfPair.method == "PairWithMediaOptions" && barista::IsSessionStart(tsfPair.method) &&
+                tsfPair.arguments == QVariantList{"wlan0","0123","real","US",periodic,true},
+                "pair preserves the code and forwards both media flags through the session lease");
+        }
         auto* settingsBar = settingsTabs->tabBar();
         Check(std::abs(settingsBar->width() - settingsTabs->width()) <= 2 &&
             settingsBar->tabRect(3).right() >= settingsTabs->width() - 2,
@@ -756,6 +781,11 @@ int main(int argc, char** argv)
         window.ShowWindow(); Check(!window.isMinimized() && window.isVisible(),"restore background window");
         Check(periodicKeyframes->isChecked() && periodicKeyframes->isEnabled(),
             "session updates preserve the next connection's video preference");
+        Check(experimentalTsf->isChecked() && experimentalTsf->isEnabled(),
+            "session updates preserve the next connection's TSF preference");
+        experimentalTsf->click();
+        Check(!experimentalTsf->isChecked() && periodicKeyframes->isChecked() && operations == 0,
+            "changing experimental TSF leaves the active session and keyframe choice alone");
         periodicKeyframes->click();
         Check(!periodicKeyframes->isChecked() && operations == 0,
             "changing periodic keyframes leaves the active session alone");

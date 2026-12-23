@@ -1764,3 +1764,373 @@ when this variable is absent. Startup, source transitions, requested
 recovery and format-only slots are unchanged. The comparison above
 remains specific to one Nano and GamePad. Adapter coverage beyond it is
 based on shared code and automated tests.
+
+## Portable monitor phase experiment
+
+Status on 2026-12-22 is experimental. Physical playback is unverified.
+
+The format scheduler measures changes in timing. A constant difference between
+the RX counter and the AP beacon clock cancels out. The existing monitor
+estimator can remove variable receive delay while retaining that difference.
+The hypothesis is that moving all media timestamps together by a few
+milliseconds may let some GamePads accept the stream. Other causes of high
+resync rates include radio loss, queuing and decoder problems.
+
+### Single-radio test
+
+Keep the same adapter, channel, distance, keyframe setting and source for
+each run. Use the [Linux build instructions](../COMPILING.md) with
+`-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON` for both builds. Use separate
+build directories and set `-DBARISTA_PORTABLE_TSF_TRIAL=OFF` for the control,
+then `-DBARISTA_PORTABLE_TSF_TRIAL=ON` for the trial. The phase search is
+disabled by default. Enable **Experimental TSF** in both runs. A build
+with the phase trial enabled includes the least-delay estimator.
+Verify which engine the service actually launched. The trial log must say
+`Monitor phase trial: armed`. Direct AP clock, sysfs and transport-relative
+sources do not run this search.
+
+For a comparison on a known-good adapter that normally uses a direct AP
+clock, set `-DBARISTA_TEST_RX_TSF=ON` in **both** builds. This bypasses
+automatic direct clock selection and requires a monitor interface. Leave
+explicit engine clock overrides unset. Check for `forced RX TSF test` and
+fresh monitor samples before interpreting results. The default is OFF.
+
+1. Connect and leave the idle screen running for 45 seconds. Record when the
+   logo first appears, any visible interruptions and the final status.
+2. Check sound separately with a known audible source. Format messages also
+   increment the audio packet counter, so that count cannot confirm sound.
+3. Export support logs for both runs. Compare `Monitor phase trial`, monitor
+   sample age, clock steps, send errors, streaming state and resync rate.
+   Repeat a successful result after disconnecting and reconnecting. Restore
+   the original engine after testing if playback worsens.
+
+### Decision rules
+
+Only sessions reporting fresh monitor time and ongoing video are eligible.
+After startup, two consecutive windows (three seconds, then two) must each
+show at least 60% waiting input reports and at least 15 resync requests per
+second at the nominal window length. Otherwise the trial stays at zero for
+the connection. It never initiates a search in response to later congestion.
+
+The trial tests -3, +3, -6, +6, -9, +9, -12 and +12 ms relative to the
+monitor estimate. Positive offsets advance the timestamps. Each change
+ramps over 750 ms and settles for 250 ms before scoring. All live audio and
+video use the same adjusted clock. Format/video timestamp equality, packet
+pacing, keyframe policy and the system and radio clocks are unchanged.
+Intentional changes may appear in the scheduler's clock-step counters.
+
+Two consecutive two-second windows with at least 95% active input reports
+and at most ten requests per window retain a candidate until disconnect.
+Ambiguous feedback, sparse traffic, an input or monitor gap over 250 ms,
+or exhausting the search returns to zero. No offset is saved. The
+thresholds are trial settings. A positive result is evidence about playback,
+not a measurement of absolute TSF. This cannot discover arbitrary clock
+origins or restore a missing timestamp source.
+
+### Optional independent observation
+
+For a baseline measurement use the control build with a second radio on
+the same host, already in monitor mode and tuned to the Barista channel.
+Replace the two example interface names as appropriate.
+
+```sh
+sudo python3 -I scripts/observe-ap-clock.py wlan0 mon1 --seconds 8
+```
+
+The [observer](../scripts/observe-ap-clock.py) matches the AP's BSSID and
+uses timestamps in beacon bodies to estimate AP time at host format TX.
+It reads neither credentials nor register files and stores no packet trace.
+Compare the estimated median age with the 1,250 µs nominal send age.
+Observer buffering biases the estimate low. A narrow spread measures
+stability only. This does not measure arrival time at the GamePad.
+Do not combine multiple trial offsets into a single reference measurement.
+
+Offline coverage includes monotonic publication through wrap, biased clocks,
+delayed requests, transient recovery, large offsets, feedback loss, noisy
+beacons and rejection of a monitor sharing the AP's radio.
+
+## Large AP clock offsets
+
+Experimental as of 2026-12-22. No physical result yet. This trial checks
+whether replacing the initial time reference restores startup when the
+monitor counter runs at the expected rate but has a different origin.
+It makes no change to the host clock, radio clock, encoder or frame cadence.
+
+### Why measure the starting time
+
+A full 32-bit timestamp cycle lasts about 71.6 minutes. Even if every
+8,000-microsecond interval gave an immediate, unambiguous verdict, covering
+that cycle would take 536,871 guesses. The actual waiting bit and recovery
+requests cannot distinguish a late format from an early one or from loss.
+Do not extend the small-offset sweep to cover the entire counter.
+
+The [upstream rtw89 receive code](https://codebrowser.dev/linux/linux/drivers/net/wireless/realtek/rtw89/core.c.html#3540)
+uses a descriptor counter. The [AP port reader](https://codebrowser.dev/linux/linux/drivers/net/wireless/realtek/rtw89/mac.c.html#4918)
+reads per-link registers. Those separate sources warrant measurement. They
+do not prove that any given adapter has an offset. In particular, a log
+showing the first monitor sample near AP startup cannot establish the AP's
+actual beacon time. The AP-enabled event is not a timestamp for counter zero.
+
+### Two independent tests
+
+1. **Binary driver clock, one radio.** Turn on **Experimental TSF** for
+   automatic file validation. When a driver exports AP time as a
+   native-endian 64-bit microsecond value in the existing device or interface
+   TSF file, the engine now checks its size and progression. An explicit
+   `DRCD_TSF_FILE` on the standalone engine must validate or startup fails.
+   Automatically discovered unusable files are skipped before streaming.
+   This does not install a driver or add an exporter to a stock kernel.
+   Check for `validated binary AP TSF` in the engine log.
+2. **Independent beacons, two radios.** The second radio must be in monitor
+   mode on the AP channel before starting Barista and remain there for the
+   whole session. Use a separate physical radio on the same host. The engine
+   checks both PHYs, the monitor type and the beacon transmitter and BSSID.
+   No Wi-Fi credentials or media contents are needed. Only the AP timestamp
+   inside the beacon body supplies the clock. The observer's radiotap timer
+   is unrelated. The experiment can run even if the AP radio lacks RX TSFT.
+
+For the beacon test, build the Linux engine following [COMPILING.md](../COMPILING.md).
+Use separate build directories for control and trial. Add the following
+options to both builds to isolate this change.
+
+```sh
+-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON -DBARISTA_PORTABLE_TSF_TRIAL=OFF -DBARISTA_TEST_RX_TSF=OFF
+```
+
+Add `-DBARISTA_BEACON_TSF_INTERFACE=mon1` only to the trial, substituting the
+existing independent monitor. Leave standalone engine clock overrides unset.
+Use the same AP channel, adapter, distance, source and GamePad for both runs.
+The control can run the [observer](../scripts/observe-ap-clock.py) to
+estimate the original offset. Record which source the installed engine used.
+The trial must report `independent AP beacon reference`. Missing or unstable
+beacons cause startup to fail within about three seconds. A forced source
+never silently switches to the monitor estimator or the phase search.
+
+### Interpreting the result
+
+Both new paths need seven advancing samples. The clock compares offsets
+modulo 2^32, trims one sample at each extreme and requires the remaining
+spread to be at most 500 microseconds. It uses the second least delayed
+observation, then follows drift at up to 1,000 ppm. Driver reads take place
+outside the media threads. Short interruptions retain the last reference
+and advance it with monotonic time. A full second without a validated
+update blocks further media sends until a new AP session. Restart Barista's
+connection after clock loss. An isolated bad read can no longer inject a
+timestamp relative to the start of the process.
+
+Observer buffering and a stable driver bias can still shift every sample
+by the same amount. Record spread, estimated format age, time to visible
+video, sound from a known active source, resync rate and any interruptions.
+Repeat after a fresh start and compare with the control. A normal estimate
+with persistent failure warrants investigating delivery latency and decoder
+acceptance. Return to the control build to remove the beacon dependency.
+
+Offline simulations cover a reference 600 seconds ahead, 840 seconds
+behind, both signed boundaries, wire rollover, delayed samples, drift,
+frozen clocks, read errors, clock resets and mismatched beacons. Those
+results test the arithmetic and parser, not Linux radio behavior.
+
+### Other possible sources
+
+Linux [asks for TSF during AP startup](https://codebrowser.dev/linux/linux/net/mac80211/cfg.c.html#1718).
+The [callback is optional](https://codebrowser.dev/linux/linux/net/mac80211/driver-ops.c.html#247).
+On supported hardware a timestamped, per-interface kernel sample could
+seed a single-radio clock, subject to validation after AP setup. The
+[scan cache](https://codebrowser.dev/linux/linux/include/uapi/linux/nl80211.h.html#5337)
+can provide a coarse observation from a second radio. Its last-update
+timestamp has roughly 10 ms accuracy and can refer to a different frame.
+Neither alternative is currently used to set media time.
+
+## Single-radio rtw89 AP clock
+
+AX and BE hardware tests are pending. This experiment checks whether
+using the beaconing AP's clock restores audio and video on an
+adapter whose RX timer has a different origin. One adapter hosts the AP
+and its existing monitor interface. No second adapter or driver patch is
+required for this experiment.
+
+### Automatic selection
+
+Turn on **Settings → General → GamePad video → Experimental TSF** and
+reconnect. With the option off, the original `rtw89_8852be` driver keeps
+its fixed port-0 AP clock, and other drivers keep their existing TSF file
+or monitor path. The new setting is independent of periodic keyframes.
+A standalone engine can opt in with `DRCD_EXPERIMENTAL_TSF=1`.
+
+With the option on, look for `Media clock: experimental TSF enabled` in
+the Linux support log. The engine selects the source in this order.
+
+1. Try the validated binary AP TSF file on any driver.
+2. For recognized rtw89 drivers, try the active AP port through debugfs.
+   The driver name selects the MAC layout. An optional `_git` suffix is
+   accepted. The RTL8852BE uses AX and the RTL8922AE uses BE.
+3. If neither source validates, use radiotap RX on the AP radio. This is
+   also the path for MediaTek, Intel, rtw88 and unknown drivers without an
+   exporter. They never use rtw89 addresses. RX time alone has an unknown
+   offset from AP time. Until the first usable RX timestamp, the transport
+   retains its elapsed-time fallback.
+
+The engine checks all five CMAC0 configuration words after AP startup.
+Exactly one port must be enabled, in AP mode and transmitting beacons.
+It assumes Barista is the only AP on that MAC. It skips ambiguous layouts
+and never probes CMAC1. The [register definitions](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw89/reg.h)
+give port 0 configuration and TSF low addresses of `0xc400` and `0xc438`
+for AX, or `0x10400` and `0x10438` for BE. Each port adds `0x40`.
+
+The engine selects a four-byte address through
+[`rtw89/read_reg`](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw89/debug.c).
+It never writes a hardware register. Avoid running register probes during
+the session. The selector is shared. The engine selects the TSF low word
+once and verifies the echoed address and width on every read. The media
+protocol uses the low 32 bits, so reads can span wire rollover without a
+high-word transaction. Seven advancing samples must pass the same spread
+check as the binary reference. Reads taking over 1 ms are discarded.
+
+During playback a separate thread samples every 100 ms. Automatic mode
+keeps radiotap running in parallel. After 250 ms without a validated
+register sample, the transport can switch to an RX estimate at most 100 ms
+old. It aligns RX time to the extrapolated AP time once, then tracks drift
+within the existing reference limits. It ignores late register results and
+disables the phase search for the whole register session. A full second
+without a usable update expires the reference. Stop and restart the Barista
+AP session if that happens. The standalone profiling override
+`DRCD_AP_TSF_CLOCK=1` deliberately requires registers and has no fallback.
+
+### Physical comparison and rollback
+
+Use separate Release builds with `-DBARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON`
+and `-DBARISTA_PORTABLE_TSF_TRIAL=OFF`. Leave `BARISTA_BEACON_TSF_INTERFACE`
+empty and the standalone overrides unset. Set `-DBARISTA_TEST_RX_TSF=ON`
+for the control and `OFF` for the trial. Enable **Experimental TSF** for
+both connections. Use the same channel, distance, media, encoder and
+keyframe policy in both runs.
+
+- Verify the installed engine hash and the active source in the support log.
+  Look for `validated AP register TSF`, the driver, MAC, port and spread.
+  A log saying `trying radiotap RX` explains why direct validation failed.
+  `using radiotap RX TSF` confirms the first RX sample. A backup sample
+  alone does not mean a switch occurred.
+- While both estimates are fresh, `ap_minus_rx_us` reports their signed
+  difference modulo 2^32 every five seconds. A positive value means the
+  AP is ahead. RX latency biases this measurement. `switched to AP-aligned
+  radiotap RX` records a live handoff.
+- Record time to first visible video, sound from a known audible source,
+  interruptions, send errors and resync rate. Repeat after restarting the
+  AP. Restore the retained engine if playback worsens.
+
+Offline tests cover driver selection, ambiguous ports, changed selectors,
+wire rollover, clock loss and delayed reads. A Windows simulation of the
+transport with mocked Linux I/O bridged a 600-second offset during a
+1.15-second read stall for both layouts. Register timing and playback on
+rtw89 hardware remain unverified. The following trial covers RX fallback.
+
+## December 22, 2026 — Automatic radiotap fallback on the Windows Nano
+
+**Physical test on the TP-Link Nano AC600.** The installed Windows
+0.2.109 service ran the experimental Linux engine from `01eb712` on the saved US
+GamePad profile. USB/IP forwarded the single disconnected `2357:011e`
+radio to the WHPX guest on channel 149. The test used the existing QP28
+launcher, requested-only keyframes and the desktop SDK from the previous
+moving-bar trial. No pairing or encoder changes were made.
+
+### Build and deployment
+
+Ubuntu 24.04 under WSL built the full Release tree with Ninja, prefix
+`/usr`, libbarista `14084f95`, and the pinned hostapd source. The monitor
+estimator was ON, forced RX and the portable phase search were OFF, and
+the beacon interface was empty. All 11 focused tests passed, including
+the seven clock tests. All 78 Release CTest tests passed separately.
+
+Before staging, the installed guest, its environment, provisioning seed,
+recipe and extracted ELF were copied and SHA-256 checked. The candidate
+used the installed seed's Debian package with only the engine replaced
+and a temporary read-only diagnostic extension in the guest. The extension
+forwarded clock and AP status lines from the current support log and
+checked the running executable against the engine file. Offline update,
+cold boot, firmware and disk checks passed without a pairing disk.
+WHPX logged an interrupt injection warning during the offline boots.
+The installed candidate disk and running guest both matched the build.
+
+| SHA-256 | Object |
+| --- | --- |
+| `a4795a1990b59a468319f10f7bc6070560e717153189e3b6b793d9823b79c0fc` | Original 0.2.109 engine |
+| `735b70b9b17e3e0359f4a674ad42f7b9724ce8b8fc96a068316996cbcbf3e9de` | Experimental Release engine |
+| `991344c0fc92ec3dd308c194c61458bac736046269a6c9689d5e4a78b5e9d3d3` | Original guest overlay |
+| `fbee7a645f92ead0640f48b01f3c352b8b679cce15b1e4b3bad0fd392c4657c9` | Temporary guest overlay |
+
+### Physical playback
+
+The first session logged `driver=rtw88_8821au has no supported AP register
+reader, trying radiotap RX`, then `using radiotap RX TSF` and the least-delay
+estimator on `drcdtsf`. The SDK received physical button and touch input.
+The initial A/V probe failed after about 18 seconds when it treated a
+temporary SDK busy return on audio as fatal. It had also skipped busy
+video submissions. The pad stayed connected. A bounded retry in the test
+client alone allowed the moving bar and repeating two-note 48 kHz stereo
+signal to run for 75 seconds. The user reported “Smooth bar and clear
+repeating notes.”
+
+The first session reported a connection 34 seconds after the first AP-ready
+message. The first active transport sample followed six seconds later.
+These are host observations. The time from power-on to a visible picture
+was not measured. The engine acquired RX time again during the automatic
+discovery cycles before connecting.
+
+The table uses consecutive five-second guest reports. Each row excludes
+the first sample as a baseline. The motion row also omits windows that
+could include a source change. Durations sum the reported intervals.
+Requests are differences in the cumulative raw GamePad counter.
+
+| Window | Seconds | Pictures sent | Pictures/s | Requests | Largest clock step |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First session, all sources | 125.008 | 7,484 | 59.868 | 15 | 821 µs |
+| First session, corrected motion probe | 59.993 | 3,595 | 59.923 | 3 | 821 µs |
+
+The motion window had 0.050 requests/s and one format-only slot. The
+whole comparison had 0.120 requests/s. Each transport report showed
+active streaming. There were no UDP send errors, command timeouts, local
+frame drops, blocked formats, skipped ticks, over-budget encodes or clock
+steps of at least 1 ms. One frame start and one final send were at least
+1 ms late. The longest encode took 7.519 ms. The last estimator report
+showed 24,194 accepted and three rejected samples. During the 125-second
+window, reported RX sample ages ranged from 22 to 5,376 µs with a median
+of 2,603 µs. Every estimator report in that window showed tracking.
+The SDK reported zero replaced pictures or dropped PCM frames in the
+corrected run. Socket counts alone cannot establish playback quality.
+
+**Fresh guest repeat, inconclusive.** After a clean stop and USB release,
+the service started a fresh guest. Its engine selected radiotap RX again.
+The service stayed in discovery for 267 seconds from the first AP-ready
+event until stop. It never reported a connected pad in that session.
+The pad's power state was unconfirmed. This run supplies no second
+playback result and cannot establish a reconnect regression.
+
+### Scope and rollback
+
+This establishes physical playback on a working rtw88 USB adapter with
+automatic same-radio RX selection. No independent AP reference was
+available, so `ap_minus_rx_us` was unavailable. A stable RX estimate
+does not establish its absolute offset. Neither the register reader nor a
+live handoff from registers to aligned RX was exercised.
+
+Windows kept the PCIe RTL8852BE as its default internet route. The installed
+service resolves USB devices only, and WSL exposed only `lo` and `eth0`.
+An AX register comparison needs Linux to own the physical RTL8852BE with
+rtw89 debugfs available. The RTL8922AE BE playback issue remains open.
+
+### Desktop option
+
+The physical run above used the automatic engine before the checkbox
+was added. In `6ea8c7b`, the default-off checkbox selects this strategy
+for pairing and reconnecting. The integrated Release suites passed 82/82
+on Linux and 44/44 on Windows. These cover the UI and session calls,
+worker environment, clock selection and transport restarts. The UI path
+has not had a separate physical playback test.
+
+The original guest stayed in place. The selection script restored the
+original recipe and removed the temporary installed overlay. The baseline
+engine, guest, environment and recipe hashes were verified after rollback.
+Local evidence is under `build-tsf-trial/` in this worktree. It includes
+`backup/sha256.json`, `candidate/verified.json`, the CTest logs, `lease.py`,
+`pass1.log`, `av1.log`, `av-retry.py`, `av1retry.log`, `pass2.log` and
+`analyze.py`. No pairing disk or raw input data was collected.

@@ -82,12 +82,24 @@ A development build deliberately refuses to let the GUI launch
 writable binaries with root privileges; install the project before trying a
 real radio session.
 
+### Experimental GamePad timing
+
+The **Experimental TSF** checkbox in **Settings → General → GamePad video**
+is available in ordinary builds. The service passes `DRCD_EXPERIMENTAL_TSF=1`
+to the engine for an opted-in session. The same environment variable works
+when starting the standalone engine. The automatic path validates an AP
+clock when possible and keeps same-radio RX as a fallback for rtw89
+register reads. The checkbox does not enable the separate phase search.
+See the [single-radio procedure](docs/gamepad-recovery-experiment.md#single-radio-rtw89-ap-clock).
+
 ### Monitor clock compatibility trial
 
 Package builds explicitly enable `BARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON` for
 the monitor receive-delay estimator trial. Ordinary source builds default to
-OFF, preserving the latest-sample clock as a comparison. Set the option
-explicitly when using an existing build directory, since CMake caches it.
+OFF, preserving the latest-sample clock as a comparison when experimental
+TSF is disabled. Opting in always uses the least-delay estimator for RX.
+Set the build option explicitly when reusing a build directory because
+CMake caches it.
 The trial applies only to the monitor clock; direct AP-register and sysfs
 clock paths are unchanged. Its support-log marker is
 `Media clock experiment: least-delay monitor estimator`.
